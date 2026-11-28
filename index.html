@@ -1,0 +1,269 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>صورة التغريدة</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;600;700&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#f2f4f7;--ink:#0f1419;--sub:#5b6773;--card:#fff;--line:#e3e7eb;--acc:#1d9bf0;color-scheme:light}
+@media(prefers-color-scheme:dark){:root{--bg:#0b0f14;--ink:#e7e9ea;--sub:#8b98a5;--card:#151b22;--line:#28313a;color-scheme:dark}}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 "IBM Plex Sans Arabic",system-ui,sans-serif}
+.wrap{max-width:720px;margin:0 auto;padding:20px 16px 48px}
+h1{font-size:28px;margin:4px 0 14px;line-height:1.1}
+.row{display:flex;gap:8px}
+input,textarea,select{font:inherit;font-size:16px;color:var(--ink);background:var(--card);border:1px solid var(--line);border-radius:12px;padding:11px 13px;width:100%}
+input:focus,textarea:focus,button:focus-visible{outline:2px solid var(--acc);outline-offset:1px}
+button{font:inherit;font-weight:600;min-height:46px;border:0;border-radius:12px;padding:0 18px;cursor:pointer;background:var(--ink);color:var(--bg);white-space:nowrap}
+button.ghost{background:var(--card);color:var(--ink);border:1px solid var(--line)}
+button.wa{background:#25d366;color:#062e16}
+#status{min-height:24px;font-size:14px;color:var(--sub);margin:8px 2px}
+#status.err{color:#e0245e}
+.prev{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:10px}
+.prev img{display:block;width:100%;border-radius:10px}
+.acts{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:12px 0 22px}
+.acts a{display:flex;align-items:center;justify-content:center;text-decoration:none;font-weight:600;min-height:46px;border-radius:12px;background:var(--card);color:var(--ink);border:1px solid var(--line)}
+fieldset{border:1px solid var(--line);border-radius:16px;padding:14px;margin:0 0 14px;display:grid;gap:10px}
+legend{font-weight:700;padding:0 6px}
+label{font-size:14px;color:var(--sub);display:grid;gap:4px}
+.two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:10px}
+.sw{display:flex;flex-wrap:wrap;gap:8px}
+.sw button{width:46px;padding:0;border:2px solid transparent}
+.sw button[aria-pressed=true]{border-color:var(--acc)}
+.chk{display:flex;flex-wrap:wrap;gap:14px;font-size:15px;color:var(--ink)}
+.chk label{display:flex;align-items:center;gap:6px;color:var(--ink);font-size:15px}
+.chk input{width:20px;height:20px}
+.note{font-size:13px;color:var(--sub)}
+body.shot{background:transparent}
+body.shot .wrap{padding:0;max-width:none;margin:0}
+body.shot .wrap>*:not(.prev){display:none}
+body.shot .prev{border:0;padding:0;border-radius:0;background:none;width:1080px}
+body.shot .prev img{border-radius:0;width:1080px}
+body.shot #out:not([data-ready]){display:none}
+@media(max-width:480px){.acts{grid-template-columns:1fr 1fr}.acts .wa{grid-column:1/-1}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>حوّل التغريدة لصورة</h1>
+  <form id="f" class="row">
+    <input id="url" type="url" inputmode="url" placeholder="الصق رابط تغريدة X أو بوست Bluesky" autocomplete="off">
+    <button id="go">جيب</button>
+  </form>
+  <div id="status">هذا مثال — الصق رابط وبيتغير.</div>
+
+  <div class="prev"><img id="out" alt="معاينة الصورة"></div>
+  <div class="acts">
+    <button class="wa" id="share" type="button">أرسل بالواتساب</button>
+    <a id="dl" download="post.png" href="#">تحميل</a>
+    <button class="ghost" id="copy" type="button">نسخ الصورة</button>
+  </div>
+
+  <fieldset>
+    <legend>الشكل</legend>
+    <label>الثيم
+      <select id="theme"><option value="light">فاتح</option><option value="dim">كحلي</option><option value="dark">أسود</option></select>
+    </label>
+    <div><div class="note" style="margin-bottom:6px">الخلفية</div><div class="sw" id="bgs"></div></div>
+    <div class="chk">
+      <label><input type="checkbox" id="stats" checked> الإحصائيات</label>
+      <label><input type="checkbox" id="ver"> علامة التوثيق</label>
+      <label><input type="checkbox" id="logo" checked> شعار X</label>
+    </div>
+  </fieldset>
+
+  <fieldset>
+    <legend>المحتوى (تقدر تعدّل أو تكتب بوست من أي مكان)</legend>
+    <div class="two">
+      <label>الاسم<input id="name"></label>
+      <label>المعرّف<input id="handle" dir="ltr"></label>
+    </div>
+    <label>النص<textarea id="text" rows="5"></textarea></label>
+    <label>التاريخ<input id="date"></label>
+    <div class="two">
+      <label>الصورة الشخصية<input id="avf" type="file" accept="image/*"></label>
+      <label>صور البوست<input id="mf" type="file" accept="image/*" multiple></label>
+    </div>
+  </fieldset>
+  <p class="note">يدعم روابط X/تويتر و Bluesky تلقائيًا. إنستقرام وثريدز ما يسمحون بسحب البوست، فلها اكتب النص وارفع الصور يدويًا.</p>
+</div>
+<canvas id="cv" width="1080" height="1080" hidden></canvas>
+
+<script>
+{
+const $=id=>document.getElementById(id);
+const F='"IBM Plex Sans Arabic", system-ui, sans-serif';
+const TH={
+  light:{card:'#ffffff',ink:'#0f1419',sub:'#536471',line:'#e6eaed'},
+  dim:{card:'#15202b',ink:'#f7f9f9',sub:'#8b98a5',line:'#38444d'},
+  dark:{card:'#000000',ink:'#e7e9ea',sub:'#71767b',line:'#2f3336'}
+};
+const BGS=[['#1d9bf0','#7856ff'],['#ff7a59','#ff2d87'],['#11998e','#38ef7d'],['#232526','#414345'],['#f5f7fa','#c3cfe2'],null];
+const S={bg:0,name:'حسن',handle:'hassan',avatar:null,media:[],quote:null,platform:'x',
+  text:'جرّب تلصق رابط أي تغريدة فوق، وبيطلع لك شكلها كصورة مرتبة تقدر ترسلها بالواتساب مباشرة.\n\nالنص العربي والإنجليزي English text كلهم يضبطون.',
+  date:fmtDate(Date.now()),stats:{replies:12,retweets:48,likes:530,views:21000}};
+
+function fmtDate(ts){try{return new Date(ts).toLocaleString('ar-u-ca-gregory-nu-latn',{hour:'numeric',minute:'2-digit',day:'numeric',month:'long',year:'numeric'})}catch(e){return new Date(ts).toLocaleString()}}
+const num=n=>new Intl.NumberFormat('en',{notation:'compact',maximumFractionDigits:1}).format(n||0);
+const AR=/[؀-ۿݐ-ݿﭐ-﷿ﹰ-﻿]/g, LA=/[A-Za-z]/g;
+const isRTL=s=>{const a=((s||'').match(AR)||[]).length;return a>0&&a>=((s||'').match(LA)||[]).length};
+const decode=s=>(s||'').replace(/&amp;/g,'&').replace(/&lt;/g,'<').replace(/&gt;/g,'>').replace(/&quot;/g,'"').replace(/&#39;/g,"'");
+const clean=s=>decode(s).replace(/\s*https:\/\/t\.co\/\w+\s*$/,'').replace(/\n{3,}/g,'\n\n').trim();
+
+function loadImg(src){return new Promise(r=>{const i=new Image();i.crossOrigin='anonymous';i.onload=()=>r(i);i.onerror=()=>r(null);i.src=src})}
+async function remote(u){if(!u)return null;return await loadImg('https://wsrv.nl/?url='+encodeURIComponent(u)+'&w=1200&output=jpg')||await loadImg(u)}
+function fileImg(f){return new Promise(r=>{const fr=new FileReader();fr.onload=()=>loadImg(fr.result).then(r);fr.readAsDataURL(f)})}
+
+function wrap(ctx,text,maxW){
+  const out=[];
+  for(const para of text.split('\n')){
+    const rtl=isRTL(para);
+    if(!para.trim()){out.push({t:'',rtl});continue}
+    let line='';
+    for(const w of para.split(/\s+/).filter(Boolean)){
+      const t=line?line+' '+w:w;
+      if(ctx.measureText(t).width<=maxW){line=t;continue}
+      if(line)out.push({t:line,rtl});
+      if(ctx.measureText(w).width>maxW){let p='';for(const ch of [...w]){if(ctx.measureText(p+ch).width>maxW){out.push({t:p,rtl});p=ch}else p+=ch}line=p}else line=w;
+    }
+    out.push({t:line,rtl});
+  }
+  return out;
+}
+function cover(ctx,img,x,y,w,h,r,c){
+  ctx.save();ctx.beginPath();ctx.roundRect(x,y,w,h,r);ctx.clip();
+  if(img){const s=Math.max(w/img.width,h/img.height);ctx.drawImage(img,x+(w-img.width*s)/2,y+(h-img.height*s)/2,img.width*s,img.height*s)}
+  else{ctx.fillStyle=c.line;ctx.fillRect(x,y,w,h)}
+  ctx.restore();
+}
+function play(ctx,cx,cy){ctx.fillStyle='rgba(0,0,0,.6)';ctx.beginPath();ctx.arc(cx,cy,54,0,7);ctx.fill();ctx.fillStyle='#fff';ctx.beginPath();ctx.moveTo(cx-16,cy-26);ctx.lineTo(cx+28,cy);ctx.lineTo(cx-16,cy+26);ctx.fill()}
+function badge(ctx,x,y){ctx.fillStyle='#1d9bf0';ctx.beginPath();ctx.arc(x+17,y+17,17,0,7);ctx.fill();ctx.strokeStyle='#fff';ctx.lineWidth=4.5;ctx.lineCap='round';ctx.lineJoin='round';ctx.beginPath();ctx.moveTo(x+9,y+18);ctx.lineTo(x+15,y+24);ctx.lineTo(x+26,y+11);ctx.stroke()}
+
+function media(ctx,x,y,w,items,c){
+  const n=Math.min(items.length,4),g=8;let h,cells;
+  if(n===1){const im=items[0].img;h=Math.min(w*(im?im.height/im.width:.56),w*1.25);cells=[[x,y,w,h]]}
+  else{h=w*.62;const hw=(w-g)/2,hh=(h-g)/2;
+    cells=n===2?[[x,y,hw,h],[x+hw+g,y,hw,h]]:n===3?[[x,y,hw,h],[x+hw+g,y,hw,hh],[x+hw+g,y+hh+g,hw,hh]]:[[x,y,hw,hh],[x+hw+g,y,hw,hh],[x,y+hh+g,hw,hh],[x+hw+g,y+hh+g,hw,hh]]}
+  cells.forEach(([cx,cy,cw,ch],i)=>{cover(ctx,items[i].img,cx,cy,cw,ch,22,c);if(items[i].video)play(ctx,cx+cw/2,cy+ch/2)});
+  return h;
+}
+
+function render(ctx,H){
+  const c=TH[$('theme').value],bg=BGS[S.bg],W=1080,P=bg?64:0,cw=W-2*P,pad=58,L=P+pad,R=P+cw-pad,inner=R-L;
+  const rtl=isRTL(S.text||S.name);
+  ctx.textBaseline='top';
+  if(bg){const gr=ctx.createLinearGradient(0,0,W,H);gr.addColorStop(0,bg[0]);gr.addColorStop(1,bg[1]);ctx.fillStyle=gr;ctx.fillRect(0,0,W,H);
+    ctx.save();ctx.shadowColor='rgba(0,0,0,.25)';ctx.shadowBlur=60;ctx.shadowOffsetY=20;ctx.fillStyle=c.card;ctx.beginPath();ctx.roundRect(P,P,cw,H-2*P,40);ctx.fill();ctx.restore()}
+  else{ctx.fillStyle=c.card;ctx.fillRect(0,0,W,H)}
+  let y=P+pad;
+  // header
+  const A=104,ax=rtl?R-A:L;
+  ctx.save();ctx.beginPath();ctx.arc(ax+A/2,y+A/2,A/2,0,7);ctx.clip();
+  if(S.avatar){const s=Math.max(A/S.avatar.width,A/S.avatar.height);ctx.drawImage(S.avatar,ax+(A-S.avatar.width*s)/2,y+(A-S.avatar.height*s)/2,S.avatar.width*s,S.avatar.height*s)}
+  else{ctx.fillStyle='#1d9bf0';ctx.fillRect(ax,y,A,A);ctx.fillStyle='#fff';ctx.font=`700 46px ${F}`;ctx.textAlign='center';ctx.fillText([...(S.name||'?')][0],ax+A/2,y+24)}
+  ctx.restore();
+  const tx=rtl?ax-24:ax+A+24,logoW=$('logo').checked&&S.platform==='x'?70:0,maxN=inner-A-24-logoW-50;
+  ctx.direction=rtl?'rtl':'ltr';ctx.textAlign=rtl?'right':'left';
+  ctx.font=`700 38px ${F}`;let nm=S.name||'';while(nm.length>1&&ctx.measureText(nm).width>maxN)nm=nm.slice(0,-2)+'…';
+  ctx.fillStyle=c.ink;ctx.fillText(nm,tx,y+6);
+  if($('ver').checked){const nw=ctx.measureText(nm).width;badge(ctx,rtl?tx-nw-46:tx+nw+12,y+12)}
+  ctx.font=`400 31px ${F}`;ctx.fillStyle=c.sub;ctx.direction='ltr';ctx.fillText(S.handle?'@'+S.handle.replace(/^@/,''):'',tx,y+58);
+  if(logoW){ctx.font=`700 52px ${F}`;ctx.fillStyle=c.ink;ctx.textAlign=rtl?'left':'right';ctx.fillText('𝕏',rtl?L:R,y+18)}
+  y+=A+34;
+  // text
+  if(S.text){ctx.font=`400 44px ${F}`;ctx.fillStyle=c.ink;
+    for(const ln of wrap(ctx,S.text,inner)){ctx.direction=ln.rtl?'rtl':'ltr';ctx.textAlign=ln.rtl?'right':'left';ctx.fillText(ln.t,ln.rtl?R:L,y);y+=ln.t?68:34}
+    y+=18}
+  if(S.media.length){y+=media(ctx,L,y,inner,S.media,c)+30}
+  // quote
+  if(S.quote){const q=S.quote,qp=32,qr=isRTL(q.text||q.name);ctx.font=`400 34px ${F}`;let ql=wrap(ctx,q.text||'',inner-2*qp);if(ql.length>6){ql=ql.slice(0,6);ql[5].t+='…'}
+    const qh=qp+44+ql.length*52+qp-8;ctx.strokeStyle=c.line;ctx.lineWidth=2;ctx.beginPath();ctx.roundRect(L,y,inner,qh,26);ctx.stroke();
+    ctx.direction=qr?'rtl':'ltr';ctx.textAlign=qr?'right':'left';ctx.font=`700 31px ${F}`;ctx.fillStyle=c.ink;
+    ctx.fillText((q.name||'')+(q.handle?'  @'+q.handle:''),qr?R-qp:L+qp,y+qp);
+    ctx.font=`400 34px ${F}`;let yy=y+qp+50;for(const ln of ql){ctx.direction=ln.rtl?'rtl':'ltr';ctx.textAlign=ln.rtl?'right':'left';ctx.fillText(ln.t,ln.rtl?R-qp:L+qp,yy);yy+=52}
+    y+=qh+30}
+  // footer
+  ctx.direction=rtl?'rtl':'ltr';ctx.textAlign=rtl?'right':'left';const sx=rtl?R:L;
+  if(S.date){ctx.font=`400 30px ${F}`;ctx.fillStyle=c.sub;ctx.fillText(S.date,sx,y);y+=48}
+  if($('stats').checked&&S.stats){const st=S.stats;ctx.fillStyle=c.line;ctx.fillRect(L,y+8,inner,2);y+=34;
+    const parts=[[st.replies,'رد'],[st.retweets,'إعادة نشر'],[st.likes,'إعجاب'],[st.views,'مشاهدة']].filter(p=>p[0]);
+    let x=sx;for(const [v,l] of parts){ctx.font=`700 30px ${F}`;ctx.fillStyle=c.ink;const a=num(v);ctx.fillText(a,x,y);const aw=ctx.measureText(a).width+10;
+      ctx.font=`400 30px ${F}`;ctx.fillStyle=c.sub;const lw=ctx.measureText(l).width;ctx.fillText(l,rtl?x-aw:x+aw,y);x+=(rtl?-1:1)*(aw+lw+36)}
+    y+=42}
+  return y-12+pad+P;
+}
+
+let blob=null,url='',timer;
+function draw(){
+  const cv=$('cv'),ctx=cv.getContext('2d');
+  cv.height=6000;const H=Math.ceil(render(ctx,6000));
+  cv.height=H;render(cv.getContext('2d'),H);
+  cv.toBlob(b=>{blob=b;if(url)URL.revokeObjectURL(url);url=URL.createObjectURL(b);$('out').src=url;$('dl').href=url},'image/png');
+}
+const later=()=>{clearTimeout(timer);timer=setTimeout(draw,150)};
+function toForm(){$('name').value=S.name;$('handle').value=S.handle;$('text').value=S.text;$('date').value=S.date}
+function status(t,err){$('status').textContent=t;$('status').className=err?'err':''}
+
+async function fetchX(id){
+  const r=await fetch('https://api.fxtwitter.com/i/status/'+id);if(!r.ok)throw 0;const j=await r.json(),t=j.tweet;if(!t)throw 0;
+  const all=(t.media&&t.media.all)||[];
+  const [av,...imgs]=await Promise.all([remote((t.author.avatar_url||'').replace('_normal','_400x400')),...all.slice(0,4).map(m=>remote(m.type==='photo'?m.url:m.thumbnail_url))]);
+  Object.assign(S,{platform:'x',name:t.author.name,handle:t.author.screen_name,avatar:av,text:clean(t.text),date:fmtDate(t.created_timestamp*1000),
+    media:all.slice(0,4).map((m,i)=>({img:imgs[i],video:m.type!=='photo'})),
+    quote:t.quote?{name:t.quote.author.name,handle:t.quote.author.screen_name,text:clean(t.quote.text)}:null,
+    stats:{replies:t.replies,retweets:t.retweets,likes:t.likes,views:t.views}});
+  $('ver').checked=!!(t.author.verification&&t.author.verification.verified);
+}
+async function fetchBsky(h,k){
+  const r=await fetch('https://public.api.bsky.app/xrpc/app.bsky.feed.getPostThread?depth=0&uri='+encodeURIComponent(`at://${h}/app.bsky.feed.post/${k}`));if(!r.ok)throw 0;
+  const p=(await r.json()).thread.post,e=p.embed||{};
+  const ims=(e.images||(e.media&&e.media.images)||[]).map(i=>({u:i.fullsize,video:false}));
+  const vt=e.thumbnail||(e.media&&e.media.thumbnail);if(vt)ims.push({u:vt,video:true});
+  const rec=e.record&&(e.record.record||e.record);
+  const [av,...imgs]=await Promise.all([remote(p.author.avatar),...ims.slice(0,4).map(i=>remote(i.u))]);
+  Object.assign(S,{platform:'bsky',name:p.author.displayName||p.author.handle,handle:p.author.handle,avatar:av,text:p.record.text||'',date:fmtDate(p.record.createdAt),
+    media:ims.slice(0,4).map((m,i)=>({img:imgs[i],video:m.video})),
+    quote:rec&&rec.value?{name:rec.author&&rec.author.displayName,handle:rec.author&&rec.author.handle,text:rec.value.text}:null,
+    stats:{replies:p.replyCount,retweets:p.repostCount,likes:p.likeCount}});
+  $('ver').checked=false;
+}
+
+$('f').addEventListener('submit',async ev=>{
+  ev.preventDefault();const u=$('url').value.trim(),x=u.match(/(?:twitter|x|fxtwitter|vxtwitter|fixupx)\.com\/[^/]+\/status(?:es)?\/(\d+)/),b=u.match(/bsky\.app\/profile\/([^/]+)\/post\/([^/?#]+)/);
+  if(!x&&!b)return status('الرابط مو تغريدة X ولا Bluesky — اكتب المحتوى تحت يدويًا.',true);
+  status('جاري الجلب…');$('go').disabled=true;
+  try{x?await fetchX(x[1]):await fetchBsky(b[1],b[2]);toForm();draw();status(S.media.some(m=>!m.img)?'تم، بس بعض الصور ما تحمّلت — ارفعها يدويًا.':'تم ✓')}
+  catch(e){status('ما قدرت أجيبها (ممكن الحساب خاص أو محذوفة). جرّب مرة ثانية أو عبّي يدويًا.',true)}
+  $('go').disabled=false;
+});
+['name','handle','text','date'].forEach(k=>$(k).addEventListener('input',()=>{S[k]=$(k).value;later()}));
+['theme','stats','ver','logo'].forEach(k=>$(k).addEventListener('change',draw));
+$('avf').addEventListener('change',async e=>{if(e.target.files[0]){S.avatar=await fileImg(e.target.files[0]);draw()}});
+$('mf').addEventListener('change',async e=>{const fs=[...e.target.files].slice(0,4);S.media=(await Promise.all(fs.map(fileImg))).map(img=>({img,video:false}));draw()});
+$('bgs').innerHTML=BGS.map((g,i)=>`<button type="button" aria-label="خلفية ${i+1}" aria-pressed="${i===S.bg}" data-i="${i}" style="background:${g?`linear-gradient(135deg,${g[0]},${g[1]})`:'var(--card)'}">${g?'':'—'}</button>`).join('');
+$('bgs').addEventListener('click',e=>{const t=e.target.closest('button');if(!t)return;S.bg=+t.dataset.i;[...$('bgs').children].forEach(b=>b.setAttribute('aria-pressed',b===t));draw()});
+$('share').addEventListener('click',async()=>{
+  if(!blob)return;const file=new File([blob],'post.png',{type:'image/png'});
+  try{if(navigator.canShare&&navigator.canShare({files:[file]})){await navigator.share({files:[file]});return}}catch(e){if(e.name==='AbortError')return}
+  status('جهازك ما يدعم المشاركة المباشرة — اضغط تحميل وأرسلها، أو اضغط مطولًا على الصورة واحفظها.',true);
+});
+$('copy').addEventListener('click',async()=>{try{await navigator.clipboard.write([new ClipboardItem({'image/png':blob})]);status('انتسخت الصورة ✓')}catch(e){status('النسخ ما اشتغل هنا — استخدم تحميل.',true)}});
+toForm();
+const qs=new URLSearchParams(location.search),shotId=qs.get('id');
+if(shotId){
+  document.body.classList.add('shot');
+  $('stats').checked=qs.get('stats')==='1';
+  if(TH[qs.get('theme')])$('theme').value=qs.get('theme');
+  if(qs.has('bg')&&BGS[+qs.get('bg')]!==undefined)S.bg=+qs.get('bg');
+}
+(document.fonts?document.fonts.load(`700 40px ${F}`).then(()=>document.fonts.load(`400 40px ${F}`)):Promise.resolve()).catch(()=>{}).then(async()=>{
+  if(!shotId){draw();return}
+  try{await fetchX(shotId);toForm();$('out').addEventListener('load',()=>$('out').setAttribute('data-ready','1'),{once:true});draw()}
+  catch(e){document.body.classList.remove('shot');status('ما قدرت أجيب التغريدة.',true)}
+});
+}
+</script>
+</body>
+</html>
