@@ -1,0 +1,5 @@
+{
+  "functions": {
+    "api/card.js": { "maxDuration": 30 }
+  }
+}
