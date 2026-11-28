@@ -61,15 +61,19 @@ async function fromX(id) {
   const j = r.ok ? await r.json() : null;
   const t = j && j.tweet;
   if (!t) throw new Error('ما قدرت أجيب التغريدة (ممكن محذوفة أو الحساب خاص)');
-  const all = ((t.media && t.media.all) || []).slice(0, 4);
+  const md = t.media || {};
+  let all = md.all && md.all.length ? md.all : [...(md.photos || []), ...(md.videos || [])];
+  if (!all.length && md.external) all = [{ type: 'video', thumbnail_url: md.external.thumbnail_url }];
+  all = all.slice(0, 4);
+  const thumb = m => m.type === 'photo' ? m.url : (m.thumbnail_url || m.thumbnail || m.preview_url || (md.mosaic && md.mosaic.formats && md.mosaic.formats.jpeg));
   const [avatar, ...imgs] = await Promise.all([
     img((t.author.avatar_url || '').replace('_normal', '_400x400')),
-    ...all.map(m => img(m.type === 'photo' ? m.url : m.thumbnail_url))
+    ...all.map(m => img(thumb(m)))
   ]);
   return {
     name: t.author.name, handle: t.author.screen_name, avatar, verified: !!(t.author.verification && t.author.verification.verified),
     text: clean(t.text), date: fmtDate(t.created_timestamp * 1000),
-    media: all.map((m, i) => ({ img: imgs[i], video: m.type !== 'photo' })),
+    media: all.map((m, i) => ({ img: imgs[i], video: m.type !== 'photo', gif: m.type === 'gif' })),
     quote: t.quote ? { name: t.quote.author.name, handle: t.quote.author.screen_name, text: clean(t.quote.text) } : null,
     stats: { replies: t.replies, retweets: t.retweets, likes: t.likes, views: t.views }
   };
@@ -119,7 +123,7 @@ async function igDebug(code) {
   };
 }
 
-async function fromIG(code) {
+async function fromIG(code, isReel) {
   const [embedHtml, pageHtml] = await Promise.all([
     getText('https://www.instagram.com/p/' + code + '/embed/captioned/', UA_WEB),
     getText('https://www.instagram.com/p/' + code + '/', UA_BOT)
@@ -147,7 +151,7 @@ async function fromIG(code) {
   const [avatar, photo] = await Promise.all([img(e.avatar), img(d.image || e.image)]);
   return {
     name, handle, avatar, verified: false, text: clean(cap), date: dm ? fmtDay(Date.parse(dm[1])) : '',
-    media: photo ? [{ img: photo, video: false }] : [], quote: null, stats: { likes: toNum(lk) }
+    media: photo ? [{ img: photo, video: isReel }] : [], quote: null, stats: { likes: toNum(lk) }
   };
 }
 
@@ -184,6 +188,11 @@ function play(ctx, cx, cy) {
   ctx.fillStyle = 'rgba(0,0,0,.6)'; ctx.beginPath(); ctx.arc(cx, cy, 54, 0, 7); ctx.fill();
   ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.moveTo(cx - 16, cy - 26); ctx.lineTo(cx + 28, cy); ctx.lineTo(cx - 16, cy + 26); ctx.fill();
 }
+function gifTag(ctx, x, y) {
+  ctx.save(); ctx.fillStyle = 'rgba(0,0,0,.7)'; rr(ctx, x, y, 92, 50, 10); ctx.fill();
+  ctx.fillStyle = '#fff'; ctx.font = F(700, 28); try { ctx.direction = 'ltr'; } catch (e) {} ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillText('GIF', x + 46, y + 26); ctx.restore();
+}
 function badge(ctx, x, y) {
   ctx.fillStyle = '#1d9bf0'; ctx.beginPath(); ctx.arc(x + 17, y + 17, 17, 0, 7); ctx.fill();
   ctx.strokeStyle = '#fff'; ctx.lineWidth = 4.5; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
@@ -198,7 +207,7 @@ function media(ctx, x, y, w, items, c) {
       : n === 3 ? [[x, y, hw, h], [x + hw + g, y, hw, hh], [x + hw + g, y + hh + g, hw, hh]]
         : [[x, y, hw, hh], [x + hw + g, y, hw, hh], [x, y + hh + g, hw, hh], [x + hw + g, y + hh + g, hw, hh]];
   }
-  cells.forEach(([cx, cy, cw, ch], i) => { cover(ctx, items[i].img, cx, cy, cw, ch, 22, c); if (items[i].video) play(ctx, cx + cw / 2, cy + ch / 2); });
+  cells.forEach(([cx, cy, cw, ch], i) => { cover(ctx, items[i].img, cx, cy, cw, ch, 22, c); if (items[i].gif) gifTag(ctx, cx + 20, cy + ch - 70); else if (items[i].video) play(ctx, cx + cw / 2, cy + ch / 2); });
   return h;
 }
 const F = (w, px) => `${w} ${px}px ${FAMILY}`;
@@ -276,7 +285,7 @@ async function cardFromLink(link, opts) {
   const x = link.match(/(?:x|twitter|fxtwitter|vxtwitter|fixupx)\.com\/[^/\s]+\/status(?:es)?\/(\d+)/);
   const ig = link.match(/instagram\.com\/(?:[^/\s]+\/)?(?:p|reel|reels|tv)\/([A-Za-z0-9_-]+)/);
   if (!x && !ig) throw new Error('الرابط مو تغريدة X ولا بوست إنستقرام');
-  const [S] = await Promise.all([x ? fromX(x[1]) : fromIG(ig[1]), ensureFonts()]);
+  const [S] = await Promise.all([x ? fromX(x[1]) : fromIG(ig[1], /\/(reel|reels|tv)\//.test(link)), ensureFonts()]);
   return makeCard(S, opts);
 }
 
