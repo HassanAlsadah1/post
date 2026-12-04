@@ -66,7 +66,12 @@ async function viaCobalt(link) {
 function igHeaders(withSession) {
   const h = { 'User-Agent': UA_WEB, 'x-ig-app-id': IG_APP_ID, 'Accept': '*/*', 'Accept-Language': 'en-US,en;q=0.9', 'Referer': 'https://www.instagram.com/' };
   const sid = process.env.IG_SESSIONID;
-  if (withSession && sid) h.Cookie = 'sessionid=' + decodeURIComponent(sid).replace(/^sessionid=/, '');
+  if (withSession && sid) {
+    // ننظف القيمة: مسافات أو أسطر أو علامات تنصيص منسوخة بالغلط تخرب الطلب
+    let v = String(sid).replace(/^\s*sessionid\s*=\s*/i, '').replace(/[\s"';]/g, '');
+    if (!/%3A/i.test(v)) v = v.replace(/:/g, '%3A');
+    h.Cookie = 'sessionid=' + v.replace(/[^\x21-\x7E]/g, '');
+  }
   return h;
 }
 async function igUser(username) {
@@ -328,9 +333,11 @@ function igItemMedia(it, base) {
 async function igPost(code, imgIndex) {
   const mark = arr => { if (imgIndex && arr[imgIndex - 1]) arr[imgIndex - 1].sel = true; return arr; };
   if (process.env.IG_SESSIONID) {
-    const { json } = await getJSON(`https://www.instagram.com/api/v1/media/${igShortcodeToId(code)}/info/`, { headers: igHeaders(true) });
-    const it = json && json.items && json.items[0];
-    if (it) { const r = igItemMedia(it, 'ig_' + code); if (r.length) return tag(mark(r), it.user && it.user.username); }
+    try {
+      const { json } = await getJSON(`https://www.instagram.com/api/v1/media/${igShortcodeToId(code)}/info/`, { headers: igHeaders(true) });
+      const it = json && json.items && json.items[0];
+      if (it) { const r = igItemMedia(it, 'ig_' + code); if (r.length) return tag(mark(r), it.user && it.user.username); }
+    } catch (e) { /* لو الجلسة فيها مشكلة نكمل بدونها */ }
   }
   // بدون جلسة: البيانات المخفية في صفحة العرض
   const { text } = await getHTML(`https://www.instagram.com/p/${code}/embed/captioned/`, UA_IPHONE);
@@ -720,7 +727,7 @@ module.exports = async (req, res) => {
     res.end(JSON.stringify({ ok: true, account, platform, album, total, selected, from: a, to: b, count: items.length, items, ids: items.map(x => x.id || x.url).join('\n') }));
   } catch (e) {
     res.statusCode = 200; // نرجّع 200 عشان الاختصار يقرأ رسالة الخطأ ويعرضها
-    res.end(JSON.stringify({ ok: false, count: 0, items: [], error: e instanceof UserError ? e.message : ('خطأ غير متوقع: ' + (e && e.message)) }));
+    res.end(JSON.stringify({ ok: false, count: 0, items: [], error: e instanceof UserError ? e.message : ('خطأ غير متوقع: ' + (e && e.message) + (e && e.cause ? ' (' + (e.cause.code || e.cause.message) + ')' : '')) }));
   }
 };
 module.exports.resolve = resolve;
