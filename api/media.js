@@ -53,7 +53,8 @@ async function getJSON(url, opts = {}) {
 }
 async function getHTML(url, ua = UA_WEB, extra = {}) {
   const r = await fetch(url, { headers: { 'User-Agent': ua, 'Accept-Language': 'en-US,en;q=0.9', ...extra }, signal: AbortSignal.timeout(20000) });
-  return { ok: r.ok, status: r.status, text: await r.text() };
+  const sc = typeof r.headers.getSetCookie === 'function' ? r.headers.getSetCookie() : [];
+  return { ok: r.ok, status: r.status, text: await r.text(), setCookie: sc };
 }
 const tag = (arr, account) => { arr.account = account || arr.account || ''; return arr; };
 const small = arr => (arr || []).slice().sort((a, b) => (a.width || 0) - (b.width || 0)).find(x => (x.width || 0) >= 240) || (arr || [])[0];
@@ -940,6 +941,45 @@ module.exports = async (req, res) => {
       res.end(img); return;
     }
     // فحص رد Apify من آخر تشغيل (ما يكلّف شي): /api/media?debug=apify
+    if (q.get('debug') === 'tt3') {
+      const user = (q.get('user') || 'tiktok').replace(/^@/, '');
+      const out = { user, tries: [] };
+      try {
+        let xbogus = null; try { xbogus = require('xbogus'); } catch (e) { out.xbogusLoad = String(e && e.message); }
+        const { text, setCookie } = await getHTML('https://www.tiktok.com/@' + user, UA_IPHONE, { 'Accept': 'text/html' });
+        const m = text.match(/<script id="__UNIVERSAL_DATA_FOR_REHYDRATION__"[^>]*>([\s\S]*?)<\/script>/);
+        const data = m && JSON.parse(m[1]);
+        const u = data && data.__DEFAULT_SCOPE__ && data.__DEFAULT_SCOPE__['webapp.user-detail'] && data.__DEFAULT_SCOPE__['webapp.user-detail'].userInfo.user;
+        if (!u) { out.error = 'no user'; res.end(JSON.stringify(out)); return; }
+        out.secUid = u.secUid; out.storyStatus = u.UserStoryStatus;
+        const cookies = (setCookie || []).map(c => c.split(';')[0]).join('; ');
+        const msToken = (cookies.match(/msToken=([^;]+)/) || [])[1] || '';
+        out.hasMsToken = !!msToken;
+        const base = 'https://www.tiktok.com/api/story/item_list/';
+        const params = new URLSearchParams({
+          aid: '1988', app_language: 'en', app_name: 'tiktok_web', browser_language: 'en-US',
+          browser_name: 'Mozilla', browser_platform: 'iPhone', channel: 'tiktok_web',
+          cookie_enabled: 'true', device_platform: 'web_mobile', focus_state: 'true',
+          from_page: 'user', history_len: '3', is_fullscreen: 'false', is_page_visible: 'true',
+          os: 'ios', priority_region: 'SA', region: 'SA', screen_height: '844', screen_width: '390',
+          secUid: u.secUid, count: '30', cursor: '0', coverFormat: '2', language: 'en',
+          msToken: msToken
+        });
+        const fullUrl = base + '?' + params.toString();
+        let xb = null; if (xbogus) { try { xb = xbogus(fullUrl, UA_IPHONE); } catch (e) { out.xbErr = String(e && e.message); } }
+        out.gotXbogus = !!xb;
+        const finalUrl = xb ? fullUrl + '&X-Bogus=' + encodeURIComponent(xb) : fullUrl;
+        const r = await fetch(finalUrl, { headers: { 'User-Agent': UA_IPHONE, 'Referer': 'https://www.tiktok.com/@' + user, 'Accept': 'application/json', 'Cookie': cookies }, signal: AbortSignal.timeout(14000) });
+        const t = await r.text();
+        let j = null; try { j = JSON.parse(t); } catch (e) {}
+        out.status = r.status; out.len = t.length;
+        out.statusCode = j && (j.status_code != null ? j.status_code : j.statusCode);
+        out.hasItemList = !!(j && j.itemList); out.items = j && j.itemList ? j.itemList.length : 0;
+        if (!j) out.head = t.slice(0, 120).replace(/\s+/g, ' ');
+        if (j && j.itemList && j.itemList[0]) { const it = j.itemList[0]; out.firstItem = { id: it.id, awemeType: it.aweme_type || it.awemeType, hasVideo: !!it.video, hasImg: !!(it.imagePost || it.image_post_info) }; }
+      } catch (e) { out.error = String(e && e.message); }
+      res.end(JSON.stringify(out, null, 1)); return;
+    }
     if (q.get('debug') === 'tt2') {
       const user = (q.get('user') || 'tiktok').replace(/^@/, '');
       const out = { user, tries: [] };
