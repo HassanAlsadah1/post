@@ -583,7 +583,9 @@ module.exports = async (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   try {
     if (q.get('tagimg') === '1') {
-      const img = await tagImage(q.get('src') || '', q.get('tag') || '', q.get('mode') || '');
+      // src يجي مشفّر base64url عشان الاختصار ما يتلخبط ويحسب الرابط الداخلي رابط ثاني
+      const src = q.get('s') ? Buffer.from(q.get('s'), 'base64url').toString('utf8') : (q.get('src') || '');
+      const img = await tagImage(src, q.get('tag') || '', q.get('mode') || '');
       res.statusCode = 200;
       res.setHeader('Content-Type', 'image/jpeg');
       res.setHeader('Content-Disposition', 'inline; filename="' + (q.get('tag') || 'photo').replace(/[^\w.@-]/g, '') + '.jpg"');
@@ -649,7 +651,7 @@ module.exports = async (req, res) => {
       const origin = 'https://' + (req.headers && req.headers.host || 'post-five-gamma.vercel.app');
       const t = '@' + account.replace(/^@/, '');
       const md = q.get('tag') === 'bar' ? '&mode=bar' : '';
-      items = items.map(x => x.type === 'photo' ? { ...x, url: `${origin}/api/media?tagimg=1${md}&tag=${encodeURIComponent(t)}&src=${encodeURIComponent(x.url)}` } : x);
+      items = items.map(x => x.type === 'photo' ? { ...x, url: `${origin}/api/media?tagimg=1${md}&tag=${encodeURIComponent(t)}&s=${Buffer.from(x.url, 'utf8').toString('base64url')}` } : x);
     }
     // pick=رقم بوست,رقم بوست… (من قائمة posts) يحمّل البوستات المختارة بس
     if (q.get('pick')) {
