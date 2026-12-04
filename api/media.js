@@ -409,6 +409,14 @@ function tagJpeg(buf, caption, keywords) {
   if (iptc.length % 2) iptc = Buffer.concat([iptc, Buffer.from([0])]);
   const res = Buffer.alloc(4); res.writeUInt32BE(iptc.length);
   const app13 = seg(0xED, Buffer.concat([Buffer.from('Photoshop 3.0\0', 'latin1'), Buffer.from('8BIM', 'latin1'), Buffer.from([0x04, 0x04, 0x00, 0x00]), res, iptc]));
+  // EXIF ImageDescription: بعض طرق الحفظ تحتفظ بـ EXIF حتى لو مسحت XMP/IPTC
+  const exifFor = text => {
+    const v = Buffer.concat([Buffer.from(text, 'utf8'), Buffer.from([0])]);
+    const ifd = Buffer.alloc(2 + 12 + 4);
+    ifd.writeUInt16BE(1, 0); ifd.writeUInt16BE(0x010E, 2); ifd.writeUInt16BE(2, 4); ifd.writeUInt32BE(v.length, 6);
+    ifd.writeUInt32BE(8 + ifd.length, 10); ifd.writeUInt32BE(0, 14);
+    return seg(0xE1, Buffer.concat([Buffer.from('Exif\0\0', 'latin1'), Buffer.from([0x4D, 0x4D, 0x00, 0x2A, 0, 0, 0, 8]), ifd, v]));
+  };
   // نحط الوسوم بعد APP0/Exif ونشيل أي XMP/IPTC قديم
   let i = 2; const keep = [];
   while (i + 4 <= buf.length && buf[i] === 0xFF) {
@@ -420,7 +428,9 @@ function tagJpeg(buf, caption, keywords) {
     if (!(isXmp || m === 0xED)) keep.push(buf.slice(i, i + 2 + L));
     i += 2 + L;
   }
-  return Buffer.concat([buf.slice(0, 2), ...keep, app1, app13, buf.slice(i)]);
+  const hasExif = keep.some(b => b[1] === 0xE1 && b.slice(4, 10).toString('latin1') === 'Exif\0\0');
+  const extra = hasExif ? [] : [exifFor(caption)];
+  return Buffer.concat([buf.slice(0, 2), ...keep, ...extra, app1, app13, buf.slice(i)]);
 }
 async function tagImage(src, tag) {
   const r = await fetch(src, { headers: { 'User-Agent': UA_WEB }, signal: AbortSignal.timeout(20000) });
