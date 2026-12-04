@@ -177,6 +177,11 @@ async function igReels(reelId, onlyPk) {
   const { json, status } = await getJSON('https://www.instagram.com/api/v1/feed/reels_media/?reel_ids=' + encodeURIComponent(reelId), { headers: igHeaders(true) });
   if (!json) fail(`إنستقرام رفض طلب الستوريات (HTTP ${status}). ممكن الجلسة انتهت: سجّل دخول من جديد وحدّث IG_SESSIONID`);
   if (json.message === 'login_required' || json.require_login) fail('جلسة إنستقرام انتهت: حدّث IG_SESSIONID');
+  return parseReel(json, reelId, onlyPk);
+}
+// يحوّل رد إنستقرام (reels_media) لقائمة ملفات. يُستخدم كمان لما الجوال نفسه يجيب الرد ويرسله
+function parseReel(json, reelId, onlyPk) {
+  if (!json || json.message === 'login_required' || json.require_login) fail('جلسة إنستقرام في الاختصار انتهت: سجّل دخول من جديد وحدّث القيمة');
   const reel = (json.reels && (json.reels[reelId] || Object.values(json.reels)[0])) || (json.reels_media && json.reels_media[0]);
   let items = (reel && reel.items) || [];
   if (!items.length) fail('ما فيه ستوريات حالياً عند هذا الحساب');
@@ -748,7 +753,16 @@ module.exports = async (req, res) => {
       try { const u = await igUser(q.get('user') || 'cristiano'); out.user = { id: u.id, username: u.username }; } catch (e) { out.userError = e.message; }
       res.end(JSON.stringify(out)); return;
     }
-    const raw = q.get('url') || '';
+    // الجوال يجيب الستوريات من إنستقرام بنفسه ويرسل الرد هنا (POST) عشان نرتبه
+    let posted = null;
+    if (req.method === 'POST' && q.get('igjson') === '1') {
+      let body = req.body;
+      if (body == null) { const chunks = []; for await (const c of req) chunks.push(c); body = Buffer.concat(chunks).toString('utf8'); }
+      if (Buffer.isBuffer(body)) body = body.toString('utf8');
+      if (typeof body === 'string') { try { body = JSON.parse(body); } catch (e) { fail('الرد اللي وصل من إنستقرام مو JSON. ممكن الجلسة في الاختصار انتهت'); } }
+      posted = parseReel(body, '', q.get('pk') || '');
+    }
+    const raw = q.get('url') || (posted ? 'https://www.instagram.com/' + (posted.account || 'stories') + '/' : '');
     if (!raw) fail('أرسل الرابط في url=');
     if (q.get('kind') === 'hllist') {
       const m = raw.match(/instagram\.com\/([^/?#]+)/);
@@ -759,7 +773,7 @@ module.exports = async (req, res) => {
       return;
     }
     const maxPosts = Math.min(500, Math.max(1, parseInt(q.get('max'), 10) || 50));
-    let items = await resolve(raw, q.get('mode') === 'avatar' ? 'avatar' : 'auto', { kind: q.get('kind') || '', max: maxPosts, hid: q.get('hid') || '', origin: 'https://' + (req.headers && req.headers.host || 'post-five-gamma.vercel.app') });
+    let items = posted || await resolve(raw, q.get('mode') === 'avatar' ? 'avatar' : 'auto', { kind: q.get('kind') || '', max: maxPosts, hid: q.get('hid') || '', origin: 'https://' + (req.headers && req.headers.host || 'post-five-gamma.vercel.app') });
     if (q.get('redirect') === '1') {
       if (!items || !items.length) fail('ما لقيت الملف');
       res.statusCode = 302; res.setHeader('Location', items[0].url); res.end(''); return;
