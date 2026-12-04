@@ -800,6 +800,19 @@ module.exports = async (req, res) => {
       res.setHeader('Cache-Control', 'public, max-age=86400');
       res.end(img); return;
     }
+    // فحص رد Apify من آخر تشغيل (ما يكلّف شي): /api/media?debug=apify
+    if (q.get('debug') === 'apify') {
+      const r = await fetch(`https://api.apify.com/v2/acts/${APIFY_ACTOR}/runs/last/dataset/items?limit=3&token=${encodeURIComponent(process.env.APIFY_TOKEN || '')}`, { signal: AbortSignal.timeout(20000) });
+      const t = await r.text(); let arr = null; try { arr = JSON.parse(t); } catch (e) {}
+      const urls = (o, pre = '', out = []) => {
+        if (typeof o === 'string') { if (/^https?:/.test(o)) out.push(pre + ' = ' + o.slice(0, 140)); }
+        else if (Array.isArray(o)) o.slice(0, 4).forEach((x, i) => urls(x, pre + '[' + i + ']', out));
+        else if (o && typeof o === 'object') for (const [k, v] of Object.entries(o)) urls(v, pre ? pre + '.' + k : k, out);
+        return out;
+      };
+      res.end(JSON.stringify(Array.isArray(arr) ? { count: arr.length, items: arr.slice(0, 2).map(it => ({ keys: Object.keys(it), urls: urls(it), picked: pickMedia(it) && pickMedia(it).url.slice(0, 140) })) } : { status: r.status, text: t.slice(0, 300) }, null, 1));
+      return;
+    }
     // فحص جلسة إنستقرام: /api/media?debug=ig  (ما يطلع قيمة الجلسة نفسها)
     if (q.get('debug') === 'ig') {
       const sid = process.env.IG_SESSIONID || '';
