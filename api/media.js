@@ -201,6 +201,20 @@ async function igReels(reelId, onlyPk) {
 function parseReel(json, reelId, onlyPk) {
   if (!json || json.message === 'login_required' || json.require_login) fail('جلسة إنستقرام في الاختصار انتهت: سجّل دخول من جديد وحدّث القيمة');
   let reel = (json.reels && (json.reels[reelId] || Object.values(json.reels)[0])) || (json.reels_media && json.reels_media[0]);
+  // شكل GraphQL (نفس طريقة instaloader): data.reels_media[0].items
+  const gq = json.data && (json.data.reels_media || (json.data.xdt_api__v1__feed__reels_media && json.data.xdt_api__v1__feed__reels_media.reels_media));
+  if (!reel && gq && gq.length) {
+    const r0 = gq[0];
+    const bestRes = a => (a || []).slice().sort((x, y) => (y.config_width || y.width || 0) - (x.config_width || x.width || 0))[0];
+    reel = { user: r0.owner || r0.user, items: (r0.items || []).map(n => {
+      if (n.image_versions2 || n.video_versions) return n; // شكل REST داخل GraphQL
+      const vid = n.is_video && bestRes(n.video_resources);
+      const img = bestRes(n.display_resources);
+      return { pk: n.id, media_type: vid ? 2 : 1,
+        video_versions: vid ? [{ url: vid.src, width: vid.config_width || 0, height: vid.config_height || 0 }] : undefined,
+        image_versions2: { candidates: [{ url: (img && img.src) || n.display_url, width: (img && img.config_width) || 1080, height: (img && img.config_height) || 1920 }] } };
+    }) };
+  }
   // أشكال ثانية: feed/user/ID/story (reel) أو media/ID/info (items)
   if (!reel && json.reel) reel = json.reel;
   if (!reel && Array.isArray(json.items) && json.items.length) reel = { items: json.items, user: json.items[0].user };
