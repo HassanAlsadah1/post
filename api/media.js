@@ -648,6 +648,21 @@ module.exports = async (req, res) => {
       res.setHeader('Cache-Control', 'public, max-age=86400');
       res.end(img); return;
     }
+    // فحص جلسة إنستقرام: /api/media?debug=ig  (ما يطلع قيمة الجلسة نفسها)
+    if (q.get('debug') === 'ig') {
+      const sid = process.env.IG_SESSIONID || '';
+      const out = { hasSession: !!sid, length: sid.length, hasSpace: /\s/.test(sid), startsWithName: /^\s*sessionid/i.test(sid) };
+      try {
+        const r = await fetch('https://www.instagram.com/api/v1/media/' + igShortcodeToId('DgiM6yXjabO') + '/info/', { headers: igHeaders(true), signal: AbortSignal.timeout(15000), redirect: 'manual' });
+        const t = await r.text();
+        out.status = r.status; out.location = r.headers.get('location') || '';
+        let j = null; try { j = JSON.parse(t); } catch (e) {}
+        out.json = !!j; out.message = j ? (j.message || j.status || '') : t.slice(0, 120).replace(/\s+/g, ' ');
+        out.items = j && j.items ? j.items.length : 0;
+        if (j && j.items && j.items[0]) out.types = (j.items[0].carousel_media || [j.items[0]]).map(x => x.media_type);
+      } catch (e) { out.error = (e && e.message) + (e && e.cause ? ' (' + (e.cause.code || e.cause.message) + ')' : ''); }
+      res.end(JSON.stringify(out)); return;
+    }
     const raw = q.get('url') || '';
     if (!raw) fail('أرسل الرابط في url=');
     if (q.get('kind') === 'hllist') {
