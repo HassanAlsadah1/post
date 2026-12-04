@@ -315,11 +315,20 @@ async function apifyRecent(username) {
   } catch (e) {}
   return null;
 }
+// كل أداة تقبل حقول مختلفة بالضبط (بعضها يرفض أي حقل زايد)
+function apifyInput(u) {
+  const a = APIFY_ACTOR;
+  if (/igview/.test(a)) return { username: u, includeUserInfo: false, includeStickers: false };
+  if (/lance_api/.test(a)) return { usernames: [u], includeFullStoryData: false };
+  if (/afanasenko/.test(a)) return { operationMode: 'storiesByUsername', usernames: [u], maxAccounts: 1 };
+  if (/gordian/.test(a)) return { usernames: [u], extractCaptionText: false };
+  return { usernames: [u] };
+}
 async function apifyStories(username, storyPk) {
   let cached = await apifyRecent(username);
   if (cached) return apifyParse(cached, username, storyPk);
   const url = `https://api.apify.com/v2/acts/${APIFY_ACTOR}/run-sync-get-dataset-items?timeout=50&token=${encodeURIComponent(process.env.APIFY_TOKEN)}`;
-  const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username, usernames: [username], includeUserInfo: false, includeStickers: false, extractCaptionText: false, operationMode: 'storiesByUsername', maxAccounts: 1 }), signal: AbortSignal.timeout(55000) });
+  const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(apifyInput(username)), signal: AbortSignal.timeout(55000) });
   const t = await r.text();
   let arr = null; try { arr = JSON.parse(t); } catch (e) {}
   if (!Array.isArray(arr)) fail('خدمة Apify ردت بخطأ (HTTP ' + r.status + '): ' + t.slice(0, 120));
