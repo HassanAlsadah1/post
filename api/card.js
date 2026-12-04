@@ -225,7 +225,9 @@ async function fromIG(code, isReel) {
 }
 
 // ---------- الترجمة حسب السياق (Gemini) ----------
-const GEMINI_MODELS = [process.env.GEMINI_MODEL, 'gemini-flash-latest', 'gemini-flash-lite-latest'].filter(Boolean);
+// Flash-Lite أول لأنه الأسرع، والترجمة ما تحتاج تفكير طويل
+const GEMINI_MODELS = [process.env.GEMINI_MODEL, 'gemini-flash-lite-latest', 'gemini-flash-latest'].filter(Boolean);
+const TR_BUDGET_MS = 14000; // أقصى وقت للترجمة، بعده نطلع الصورة بدون ترجمة
 const TR_PROMPT = `أنت محرر أخبار رياضية عربي محترف. ترجم النصوص التالية إلى العربية الفصحى بأسلوب الأخبار الرياضية.
 القواعد:
 - ترجم المعنى والسياق، لا الكلمات حرفياً. التعابير الاصطلاحية تُترجم بمعناها (مثال: "It's raining cats and dogs" = "تمطر بغزارة").
@@ -248,10 +250,13 @@ async function translate(S) {
   if (S.quote && needs(S.quote.text)) jobs.quote = S.quote.text;
   if (!Object.keys(jobs).length) return;
   const wait = ms => new Promise(r => setTimeout(r, ms));
+  const deadline = Date.now() + TR_BUDGET_MS;
+  const left = () => deadline - Date.now();
   for (const model of GEMINI_MODELS) {
-    for (let attempt = 0; attempt < 3; attempt++) {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      if (left() < 1500) { S.trError = (S.trError || '') + ' | انتهى وقت الترجمة'; return; }
       try {
-        const ac = new AbortController(); const tm = setTimeout(() => ac.abort(), 20000);
+        const ac = new AbortController(); const tm = setTimeout(() => ac.abort(), left());
         const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
           method: 'POST', signal: ac.signal,
           headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
@@ -264,7 +269,7 @@ async function translate(S) {
         if (!r.ok) {
           const body = (await r.text()).slice(0, 300);
           S.trError = `${model} HTTP ${r.status}: ${body}`; trLog.push(S.trError);
-          if (r.status === 429 || r.status >= 500) { await wait(1500 * (attempt + 1)); continue; }
+          if (r.status === 429 || r.status >= 500) { await wait(Math.min(1200, Math.max(0, left() - 1500))); continue; }
           break; // خطأ ثابت (مثل موديل غير موجود): ننتقل للموديل اللي بعده
         }
         const j = await r.json();
@@ -275,8 +280,7 @@ async function translate(S) {
         S.trError = null;
         return;
       } catch (e) {
-        S.trError = `${model}: ${e && e.message}`; trLog.push(S.trError);
-        await wait(1000);
+        S.trError = `${model}: ${e && e.name === 'AbortError' ? 'timeout' : (e && e.message)}`; trLog.push(S.trError);
       }
     }
   }
