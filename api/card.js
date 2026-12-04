@@ -1,6 +1,7 @@
 // GET /api/card?url=<رابط تغريدة X أو بوست إنستقرام>
 // اختياري: &theme=dim|dark|light  &bg=white|none|blue|soft  &stats=1  &logo=1
 //          &size=story (9:16)  &brand=اسم_حسابك  &tr=0 (بدون ترجمة)  &orig=0 (بدون النص الأصلي)
+//          &debug=fonts | &debug=tr&url=... (فحص الخطوط والترجمة)
 // إعدادات Vercel: GEMINI_API_KEY (للترجمة)، BRAND (اسم حسابك الافتراضي)
 // يرجّع صورة PNG للكرت.
 
@@ -237,34 +238,47 @@ const TR_PROMPT = `أنت محرر أخبار رياضية عربي محترف. 
 النصوص:
 `;
 
+const trLog = [];
 async function translate(S) {
   const key = process.env.GEMINI_API_KEY;
-  if (!key) return;
+  if (!key) { S.trError = 'GEMINI_API_KEY غير موجود'; return; }
   const needs = t => t && !isRTL(t) && /[A-Za-z]{3}/.test(t);
   const jobs = {};
   if (needs(S.text)) jobs.text = S.text;
   if (S.quote && needs(S.quote.text)) jobs.quote = S.quote.text;
   if (!Object.keys(jobs).length) return;
+  const wait = ms => new Promise(r => setTimeout(r, ms));
   for (const model of GEMINI_MODELS) {
-    try {
-      const ac = new AbortController(); const tm = setTimeout(() => ac.abort(), 15000);
-      const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
-        method: 'POST', signal: ac.signal,
-        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
-        body: JSON.stringify({
-          contents: [{ role: 'user', parts: [{ text: TR_PROMPT + JSON.stringify(jobs, null, 2) }] }],
-          generationConfig: { temperature: 0.3, responseMimeType: 'application/json' }
-        })
-      });
-      clearTimeout(tm);
-      if (!r.ok) continue;
-      const j = await r.json();
-      const txt = (((j.candidates || [])[0] || {}).content || {}).parts?.map(p => p.text || '').join('') || '';
-      const out = JSON.parse(txt.replace(/^```(?:json)?\s*|\s*```$/g, ''));
-      if (out.text && jobs.text) { S.original = S.text; S.text = String(out.text).trim(); S.translated = true; }
-      if (out.quote && jobs.quote) { S.quote.text = String(out.quote).trim(); }
-      return;
-    } catch (e) { /* نجرب الموديل اللي بعده */ }
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        const ac = new AbortController(); const tm = setTimeout(() => ac.abort(), 20000);
+        const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+          method: 'POST', signal: ac.signal,
+          headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
+          body: JSON.stringify({
+            contents: [{ role: 'user', parts: [{ text: TR_PROMPT + JSON.stringify(jobs, null, 2) }] }],
+            generationConfig: { temperature: 0.3, responseMimeType: 'application/json' }
+          })
+        });
+        clearTimeout(tm);
+        if (!r.ok) {
+          const body = (await r.text()).slice(0, 300);
+          S.trError = `${model} HTTP ${r.status}: ${body}`; trLog.push(S.trError);
+          if (r.status === 429 || r.status >= 500) { await wait(1500 * (attempt + 1)); continue; }
+          break; // خطأ ثابت (مثل موديل غير موجود): ننتقل للموديل اللي بعده
+        }
+        const j = await r.json();
+        const txt = (((j.candidates || [])[0] || {}).content || {}).parts?.map(p => p.text || '').join('') || '';
+        const out = JSON.parse(txt.replace(/^```(?:json)?\s*|\s*```$/g, ''));
+        if (out.text && jobs.text) { S.original = S.text; S.text = String(out.text).trim(); S.translated = true; }
+        if (out.quote && jobs.quote) { S.quote.text = String(out.quote).trim(); }
+        S.trError = null;
+        return;
+      } catch (e) {
+        S.trError = `${model}: ${e && e.message}`; trLog.push(S.trError);
+        await wait(1000);
+      }
+    }
   }
 }
 
@@ -392,7 +406,7 @@ function render(ctx, S, o, H) {
   // التذييل
   setDir(ctx, rtl); const sx = rtl ? R : L;
   if (S.date || o.brand) {
-    if (S.date) { ctx.font = F(400, 30); ctx.fillStyle = c.sub; ctx.fillText(S.date, sx, y); }
+    if (S.date) { ctx.font = F(400, 30); ctx.fillStyle = c.sub; try { ctx.direction = 'rtl'; } catch (e) {} ctx.fillText(S.date, sx, y); setDir(ctx, rtl); }
     if (o.brand) {
       ctx.font = F(700, 30); ctx.fillStyle = c.ink; ctx.globalAlpha = .75;
       try { ctx.direction = isRTL(o.brand) ? 'rtl' : 'ltr'; } catch (e) {}
@@ -438,12 +452,13 @@ async function errorCard(msg, o) {
   return makeCard(S, { ...o, stats: false, logo: false });
 }
 
-async function cardFromLink(link, opts) {
+async function cardFromLink(link, opts, meta = {}) {
   const x = link.match(/(?:x|twitter|fxtwitter|vxtwitter|fixupx)\.com\/[^/\s]+\/status(?:es)?\/(\d+)/);
   const ig = link.match(/instagram\.com\/(?:[^/\s]+\/)?(?:p|reel|reels|tv)\/([A-Za-z0-9_-]+)/);
   if (!x && !ig) throw new Error('الرابط مو تغريدة X ولا بوست إنستقرام');
   const [S] = await Promise.all([x ? fromX(x[1]) : fromIG(ig[1], /\/(reel|reels|tv)\//.test(link)), ensureFonts()]);
   if (opts.tr) await translate(S);
+  meta.translated = !!S.translated; meta.trError = S.trError || null;
   return makeCard(S, opts);
 }
 
@@ -471,10 +486,17 @@ module.exports = async (req, res) => {
       brand: q.has('brand') ? q.get('brand') : (process.env.BRAND || ''),
       story: q.get('size') === 'story'
     };
-    const png = await cardFromLink(q.get('url') || '', opts);
+    const meta = {};
+    const png = await cardFromLink(q.get('url') || '', opts, meta);
+    if (q.get('debug') === 'tr') {
+      res.statusCode = 200; res.setHeader('Content-Type', 'application/json; charset=utf-8'); res.setHeader('Cache-Control', 'no-store');
+      res.end(JSON.stringify({ translated: !!meta.translated, error: meta.trError || null, log: trLog.slice(-10), models: GEMINI_MODELS }, null, 2)); return;
+    }
     res.statusCode = 200;
     res.setHeader('Content-Type', 'image/png');
-    res.setHeader('Cache-Control', 'public, max-age=300, s-maxage=600');
+    // لو فشلت الترجمة ما نخزّن الصورة، عشان المحاولة الجاية تترجم
+    res.setHeader('Cache-Control', meta.trError ? 'no-store' : 'public, max-age=300, s-maxage=600');
+    if (meta.trError) res.setHeader('X-Translate-Error', encodeURIComponent(meta.trError).slice(0, 500));
     res.end(png);
   } catch (e) {
     // الخطأ يرجع كصورة عشان يبان في الاختصار
