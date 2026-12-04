@@ -118,6 +118,24 @@ async function igUser(username) {
       seen.push(name + ':' + status + (json && json.message ? '/' + String(json.message).slice(0, 30) : ''));
     } catch (e) { seen.push(name + ':err'); }
   }
+  // صفحة الحساب نفسها فيها رقمه (profilePage_ / profile_id)
+  for (const [name, ws, ua] of [['html+s', true, UA_WEB], ['html', false, UA_IPHONE], ['html+app', true, UA_IPHONE]]) {
+    if (ws && !sess) continue;
+    try {
+      const headers = { ...igHeaders(ws), 'User-Agent': ua, 'Accept': 'text/html,application/xhtml+xml' };
+      delete headers['x-ig-app-id'];
+      const r = ws ? await fetchJar('https://www.instagram.com/' + U + '/', { headers }) : await fetch('https://www.instagram.com/' + U + '/', { headers, signal: AbortSignal.timeout(15000) });
+      const t = await r.text();
+      const m = t.match(/profilePage_(\d+)/) || t.match(/"profile_id":"?(\d+)/) || t.match(/"target_id":"?(\d+)/) || t.match(/instagram:\/\/user\?username=[^"]*?&amp;id=(\d+)/);
+      if (m) {
+        const id = m[1];
+        if (sess) { try { const r2 = await getJSON('https://i.instagram.com/api/v1/users/' + id + '/info/', { headers: app(true) }); const u = r2.json && r2.json.user; if (u) return { ...u, id, profile_pic_url_hd: (u.hd_profile_pic_url_info && u.hd_profile_pic_url_info.url) || u.profile_pic_url }; } catch (e) {} }
+        const pic = (t.match(/<meta property="og:image" content="([^"]+)"/) || [])[1];
+        return { id, username, profile_pic_url: pic ? pic.replace(/&amp;/g, '&') : '' };
+      }
+      seen.push(name + ':' + r.status + '/noid');
+    } catch (e) { seen.push(name + ':err'); }
+  }
   // مع الجلسة: البحث يعطينا رقم الحساب، وبعدين معلوماته
   if (sess) {
     for (const [name, url, headers] of [
@@ -230,6 +248,15 @@ async function igAllPosts(username, max) {
 }
 
 async function igStories(username, storyPk) {
+  // لو الرابط رابط ستوري: نعرف صاحب الحساب من الستوري نفسها (أضمن)
+  if (storyPk && process.env.IG_SESSIONID) {
+    try {
+      const { json } = await getJSON(`https://www.instagram.com/api/v1/media/${storyPk}/info/`, { headers: igHeaders(true) });
+      const it = json && json.items && json.items[0];
+      const uid = it && it.user && (it.user.pk || it.user.pk_id || it.user.id);
+      if (uid) return tag(await igReels(String(uid), storyPk), (it.user.username || username));
+    } catch (e) {}
+  }
   const u = await igUser(username);
   return igReels(String(u.id), storyPk);
 }
