@@ -1,6 +1,7 @@
 // GET /api/media?url=<أي رابط>&mode=auto|avatar&only=video|photo
 //   &kind=stories|highlights|hllist|highlight(&hid=)|posts|avatar   (لرابط حساب إنستقرام)  &max=عدد البوستات (افتراضي 50، أقصى 500)
 //   &kind=posts (لرابط حساب تيك توك)   &redirect=1 يحوّل مباشرة للملف
+//   &tag=1  الصور تنكتب فيها @الحساب ككابشن عشان تنبحث في تطبيق الصور
 //   &info=1                     يرجّع العدد ورقم الستوري المحددة بس
 //   كل عنصر فيه thumb (صورة مصغرة) و post (رقم البوست). info=1 يرجّع posts: غلاف لكل بوست، و &pick=… يحمّل المختار
 //   &sel=one|all|toend|next|range  (&n=عدد بعد المحددة) (&from=&to= للمخصص)
@@ -389,6 +390,53 @@ async function ttAllPosts(username, max, origin) {
   return tag(out, username);
 }
 
+// ---------- وسم الصور عشان تنبحث في تطبيق الصور ----------
+// نكتب اسم الحساب داخل بيانات الصورة (كابشن IPTC + XMP)، وتطبيق الصور يعتبره كابشن قابل للبحث
+function seg(marker, payload) {
+  const len = payload.length + 2;
+  return Buffer.concat([Buffer.from([0xFF, marker, len >> 8, len & 0xFF]), payload]);
+}
+function xmlEsc(t) { return String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
+function tagJpeg(buf, caption, keywords) {
+  if (buf[0] !== 0xFF || buf[1] !== 0xD8) return null;
+  // XMP
+  const kw = keywords.map(k => `<rdf:li>${xmlEsc(k)}</rdf:li>`).join('');
+  const xmp = `<?xpacket begin="﻿" id="W5M0MpCehiHzreSzNTczkc9d"?><x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/"><dc:description><rdf:Alt><rdf:li xml:lang="x-default">${xmlEsc(caption)}</rdf:li></rdf:Alt></dc:description><dc:title><rdf:Alt><rdf:li xml:lang="x-default">${xmlEsc(caption)}</rdf:li></rdf:Alt></dc:title><dc:subject><rdf:Bag>${kw}</rdf:Bag></dc:subject><photoshop:Headline>${xmlEsc(caption)}</photoshop:Headline></rdf:Description></rdf:RDF></x:xmpmeta><?xpacket end="w"?>`;
+  const app1 = seg(0xE1, Buffer.concat([Buffer.from('http://ns.adobe.com/xap/1.0/\0', 'latin1'), Buffer.from(xmp, 'utf8')]));
+  // IPTC (UTF-8)
+  const ds = (rec, id, val) => { const b = Buffer.from(val, 'utf8'); return Buffer.concat([Buffer.from([0x1C, rec, id, b.length >> 8, b.length & 0xFF]), b]); };
+  let iptc = Buffer.concat([Buffer.from([0x1C, 0x01, 0x5A, 0x00, 0x03, 0x1B, 0x25, 0x47]), ds(2, 120, caption), ds(2, 5, caption), ...keywords.map(k => ds(2, 25, k))]);
+  if (iptc.length % 2) iptc = Buffer.concat([iptc, Buffer.from([0])]);
+  const res = Buffer.alloc(4); res.writeUInt32BE(iptc.length);
+  const app13 = seg(0xED, Buffer.concat([Buffer.from('Photoshop 3.0\0', 'latin1'), Buffer.from('8BIM', 'latin1'), Buffer.from([0x04, 0x04, 0x00, 0x00]), res, iptc]));
+  // نحط الوسوم بعد APP0/Exif ونشيل أي XMP/IPTC قديم
+  let i = 2; const keep = [];
+  while (i + 4 <= buf.length && buf[i] === 0xFF) {
+    const m = buf[i + 1];
+    if (m < 0xE0 || m > 0xEF) break;
+    const L = buf.readUInt16BE(i + 2);
+    const body = buf.slice(i + 4, i + 2 + L);
+    const isXmp = m === 0xE1 && body.slice(0, 28).toString('latin1') === 'http://ns.adobe.com/xap/1.0/';
+    if (!(isXmp || m === 0xED)) keep.push(buf.slice(i, i + 2 + L));
+    i += 2 + L;
+  }
+  return Buffer.concat([buf.slice(0, 2), ...keep, app1, app13, buf.slice(i)]);
+}
+async function tagImage(src, tag) {
+  const r = await fetch(src, { headers: { 'User-Agent': UA_WEB }, signal: AbortSignal.timeout(20000) });
+  if (!r.ok) fail('ما قدرت أجيب الصورة (HTTP ' + r.status + ')');
+  let buf = Buffer.from(await r.arrayBuffer());
+  if (!(buf[0] === 0xFF && buf[1] === 0xD8)) {
+    // مو JPEG (مثل WebP أو PNG): نحوّلها JPEG بأعلى جودة عشان نقدر نكتب الوسم
+    const { loadImage, createCanvas } = require('@napi-rs/canvas');
+    const im = await loadImage(buf);
+    const cv = createCanvas(im.width, im.height); cv.getContext('2d').drawImage(im, 0, 0);
+    buf = await cv.encode('jpeg', 97);
+  }
+  const words = [tag, tag.replace(/^@/, '')].filter((v, i, a) => v && a.indexOf(v) === i);
+  return tagJpeg(buf, tag, words) || buf;
+}
+
 // ---------- التوجيه ----------
 async function expand(link) {
   // الروابط المختصرة (snapchat.com/t/… و vm.tiktok.com) نفتحها عشان نعرف الرابط الحقيقي
@@ -455,6 +503,13 @@ module.exports = async (req, res) => {
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
   res.setHeader('Cache-Control', 'no-store');
   try {
+    if (q.get('tagimg') === '1') {
+      const img = await tagImage(q.get('src') || '', q.get('tag') || '');
+      res.statusCode = 200;
+      res.setHeader('Content-Type', 'image/jpeg');
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+      res.end(img); return;
+    }
     const raw = q.get('url') || '';
     if (!raw) fail('أرسل الرابط في url=');
     if (q.get('kind') === 'hllist') {
@@ -509,6 +564,12 @@ module.exports = async (req, res) => {
     else if (sel === 'range') { a = num('from', 1); b = num('to', total); }
     a = Math.max(1, Math.min(a, total)); b = Math.max(a, Math.min(b, total));
     items = items.slice(a - 1, b).map(({ sel: _s, ...x }) => x);
+    // tag=1: الصور تمر على سيرفرك عشان ينكتب فيها @الحساب، فتنبحث في تطبيق الصور
+    if (q.get('tag') === '1' && account) {
+      const origin = 'https://' + (req.headers && req.headers.host || 'post-five-gamma.vercel.app');
+      const t = '@' + account.replace(/^@/, '');
+      items = items.map(x => x.type === 'photo' ? { ...x, url: `${origin}/api/media?tagimg=1&tag=${encodeURIComponent(t)}&src=${encodeURIComponent(x.url)}` } : x);
+    }
     // pick=رقم بوست,رقم بوست… (من قائمة posts) يحمّل البوستات المختارة بس
     if (q.get('pick')) {
       const want = new Set(q.get('pick').split(/[,\s]+/).filter(Boolean));
