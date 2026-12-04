@@ -810,7 +810,13 @@ module.exports = async (req, res) => {
         else if (o && typeof o === 'object') for (const [k, v] of Object.entries(o)) urls(v, pre ? pre + '.' + k : k, out);
         return out;
       };
-      res.end(JSON.stringify(Array.isArray(arr) ? { count: arr.length, items: arr.slice(0, 2).map(it => ({ keys: Object.keys(it), urls: urls(it), picked: pickMedia(it) && pickMedia(it).url.slice(0, 140) })) } : { status: r.status, text: t.slice(0, 300) }, null, 1));
+      const check = async it => {
+        const m = pickMedia(it); if (!m) return null;
+        let oe = ''; try { const v = new URL(m.url).searchParams.get('oe'); if (v) oe = new Date(parseInt(v, 16) * 1000).toISOString(); } catch (e) {}
+        let st = 0, body = ''; try { const h = await fetch(m.url, { headers: { 'User-Agent': UA_IPHONE, Range: 'bytes=0-200' }, signal: AbortSignal.timeout(15000) }); st = h.status; if (!h.ok) body = (await h.text()).slice(0, 80); } catch (e) { st = -1; }
+        return { picked: m.url.slice(0, 100), oe, now: new Date().toISOString(), taken: it.taken_at ? new Date(it.taken_at * 1000).toISOString() : '', expiring: it.expiring_at ? new Date(it.expiring_at * 1000).toISOString() : '', serverFetch: st, body };
+      };
+      res.end(JSON.stringify(Array.isArray(arr) ? { count: arr.length, checks: await Promise.all(arr.slice(0, 3).map(check)) } : { status: r.status, text: t.slice(0, 300) }, null, 1));
       return;
     }
     // فحص جلسة إنستقرام: /api/media?debug=ig  (ما يطلع قيمة الجلسة نفسها)
