@@ -4,6 +4,6 @@
     "api/media.js": { "maxDuration": 60, "includeFiles": "fonts/**" }
   },
   "rewrites": [
-    { "source": "/i/:a/:s", "destination": "/api/media?tagimg=1&a=:a&s=:s" }
+    { "source": "/i/:path*", "destination": "/api/media?ip=:path*" }
   ]
 }
