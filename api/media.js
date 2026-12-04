@@ -337,11 +337,28 @@ async function igPost(code, imgIndex) {
   const u = /"(display_url|video_url)"/.test(text) ? text : text.replace(/\\(["\\/])/g, '$1');
   const V = '((?:[^"\\\\]|\\\\.)*)';
   const js = v => { try { return JSON.parse('"' + v + '"'); } catch (e) { return v; } };
-  const vids = [...u.matchAll(new RegExp('"video_url":"' + V + '"', 'g'))].map(m => js(m[1]));
-  const pics = [...u.matchAll(new RegExp('"display_url":"' + V + '"', 'g'))].map(m => js(m[1]));
-  const items = [];
-  [...new Set(vids)].forEach((x, i) => items.push({ url: x, type: 'video', name: `ig_${code}_v${i + 1}.mp4` }));
-  if (!items.length) [...new Set(pics)].forEach((x, i) => items.push({ url: x, type: 'photo', name: `ig_${code}_${i + 1}.jpg` }));
+  // كل صورة/مقطع في البوست: نمر على display_url بالترتيب، وإذا الجزء حقه فيه video_url يكون مقطع
+  const ms = [...u.matchAll(new RegExp('"display_url":"' + V + '"', 'g'))];
+  const items = [], seen = new Set();
+  ms.forEach((m, k) => {
+    const seg = u.slice(m.index, k + 1 < ms.length ? ms[k + 1].index : m.index + 4000);
+    const pic = js(m[1]);
+    const vm = seg.match(new RegExp('"video_url":"' + V + '"'));
+    const isVid = /"is_video":true/.test(seg) && vm;
+    const url = isVid ? js(vm[1]) : pic;
+    if (seen.has(pic)) {
+      // الغلاف يتكرر مع أول عنصر؛ لو العنصر نفسه مقطع نحدّثه
+      if (isVid) { const ex = items.find(x => x.thumb === pic); if (ex) { ex.url = url; ex.type = 'video'; ex.name = ex.name.replace(/\.jpg$/, '.mp4'); } }
+      return;
+    }
+    seen.add(pic);
+    items.push({ url, type: isVid ? 'video' : 'photo', name: `ig_${code}_${items.length + 1}.${isVid ? 'mp4' : 'jpg'}`, thumb: pic, post: 'ig' + code });
+  });
+  // لو ما لقينا display_url (صفحة مختلفة)، نجرب الفيديو لحاله
+  if (!items.length) {
+    const vids = [...new Set([...u.matchAll(new RegExp('"video_url":"' + V + '"', 'g'))].map(m => js(m[1])))];
+    vids.forEach((x, i) => items.push({ url: x, type: 'video', name: `ig_${code}_v${i + 1}.mp4`, post: 'ig' + code }));
+  }
   items.forEach((x, i) => { x.id = 'ig' + code + '_' + i; });
   const ow = u.match(/"owner":\{[^{}]*?"username":"([^"]+)"/);
   if (items.length) return tag(mark(items), ow && ow[1]);
