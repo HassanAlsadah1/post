@@ -277,7 +277,7 @@ function pickMedia(o) {
   const g = (...ks) => { for (const k of ks) { const v = k.split('.').reduce((a, b) => a == null ? a : a[b], o); if (typeof v === 'string' && /^https?:\/\//.test(v)) return v; } return ''; };
   const v = g('videoUrl', 'video_url', 'videoURL', 'video_versions.0.url', 'video.url');
   if (v) return { url: v, type: 'video' };
-  const im = g('imageUrl', 'image_url', 'imageURL', 'display_url', 'image_versions2.candidates.0.url', 'image.url');
+  const im = g('image_url_hd', 'imageUrl', 'image_url', 'imageURL', 'display_url', 'image_versions2.candidates.0.url', 'image.url');
   if (im) return { url: im, type: 'photo' };
   // نطلع رابط الفيديو أو الصورة من أي شكل رد
   const vids = [], pics = [];
@@ -298,7 +298,7 @@ function pickMedia(o) {
 }
 async function apifyStories(username, storyPk) {
   const url = `https://api.apify.com/v2/acts/${APIFY_ACTOR}/run-sync-get-dataset-items?timeout=50&token=${encodeURIComponent(process.env.APIFY_TOKEN)}`;
-  const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ usernames: [username], extractCaptionText: false, operationMode: 'storiesByUsername', maxAccounts: 1 }), signal: AbortSignal.timeout(55000) });
+  const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username, usernames: [username], includeUserInfo: false, includeStickers: false, extractCaptionText: false, operationMode: 'storiesByUsername', maxAccounts: 1 }), signal: AbortSignal.timeout(55000) });
   const t = await r.text();
   let arr = null; try { arr = JSON.parse(t); } catch (e) {}
   if (!Array.isArray(arr)) fail('خدمة Apify ردت بخطأ (HTTP ' + r.status + '): ' + t.slice(0, 120));
