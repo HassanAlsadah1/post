@@ -1,6 +1,9 @@
 {
   "functions": {
     "api/card.js": { "maxDuration": 60, "includeFiles": "fonts/**" },
-    "api/media.js": { "maxDuration": 60 }
-  }
+    "api/media.js": { "maxDuration": 60, "includeFiles": "fonts/**" }
+  },
+  "rewrites": [
+    { "source": "/i/:a/:s", "destination": "/api/media?tagimg=1&a=:a&s=:s" }
+  ]
 }
