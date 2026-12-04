@@ -1,5 +1,6 @@
 {
   "functions": {
-    "api/card.js": { "maxDuration": 60, "includeFiles": "fonts/**" }
+    "api/card.js": { "maxDuration": 60, "includeFiles": "fonts/**" },
+    "api/media.js": { "maxDuration": 60 }
   }
 }
