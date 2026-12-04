@@ -184,7 +184,13 @@ async function igReels(reelId, onlyPk) {
   ];
   let json = null; const seen = [];
   for (const [name, url, headers] of tries) {
-    try { const r = await getJSON(url, { headers }); if (r.json && (r.json.reels || r.json.reels_media || r.json.message)) { json = r.json; break; } seen.push(name + ':' + r.status); }
+    try {
+      const r = await getJSON(url, { headers });
+      const j = r.json;
+      const has = j && ((j.reels && Object.keys(j.reels).length) || (j.reels_media && j.reels_media.length));
+      if (has) { json = j; break; }
+      seen.push(name + ':' + r.status + (j ? '/' + String(j.message || j.status || 'empty').slice(0, 40) : ''));
+    }
     catch (e) { seen.push(name + ':err'); }
   }
   if (!json) fail('إنستقرام رفض طلب الستوريات (' + seen.join(' ') + ')');
@@ -271,8 +277,17 @@ async function igStories(username, storyPk) {
       const { json } = await getJSON(`https://www.instagram.com/api/v1/media/${storyPk}/info/`, { headers: igHeaders(true) });
       const it = json && json.items && json.items[0];
       const uid = it && it.user && (it.user.pk || it.user.pk_id || it.user.id);
-      if (uid) return tag(await igReels(String(uid), storyPk), (it.user.username || username));
-    } catch (e) {}
+      if (uid) {
+        try { return tag(await igReels(String(uid), storyPk), (it.user.username || username)); }
+        catch (e) {
+          // ما قدرنا نجيب كل الستوريات: على الأقل نرجع الستوري اللي أرسلتها
+          const isVid = it.video_versions && it.video_versions.length;
+          const m = isVid ? best(it.video_versions) : best(it.image_versions2 && it.image_versions2.candidates);
+          if (m && m.url) return tag([{ url: m.url, type: isVid ? 'video' : 'photo', name: `${it.pk}.${isVid ? 'mp4' : 'jpg'}`, id: 'ig' + it.pk, sel: true }], it.user.username || username);
+          throw e;
+        }
+      }
+    } catch (e) { if (e instanceof UserError) throw e; }
   }
   const u = await igUser(username);
   return igReels(String(u.id), storyPk);
