@@ -96,14 +96,37 @@ function igHeaders(withSession) {
   return h;
 }
 async function igUser(username) {
-  for (const withSession of [true, false]) {
-    if (withSession && !process.env.IG_SESSIONID) continue;
-    const { json, status } = await getJSON('https://www.instagram.com/api/v1/users/web_profile_info/?username=' + encodeURIComponent(username), { headers: igHeaders(withSession) });
-    const u = json && json.data && json.data.user;
-    if (u) return u;
-    if (status === 404) fail('حساب إنستقرام غير موجود: ' + username);
+  const seen = [];
+  const sess = !!process.env.IG_SESSIONID;
+  const tries = [];
+  if (sess) tries.push(['www+s', 'https://www.instagram.com/api/v1/users/web_profile_info/?username=', true]);
+  if (sess) tries.push(['i+s', 'https://i.instagram.com/api/v1/users/web_profile_info/?username=', true]);
+  tries.push(['www', 'https://www.instagram.com/api/v1/users/web_profile_info/?username=', false]);
+  for (const [name, base, ws] of tries) {
+    try {
+      const { json, status } = await getJSON(base + encodeURIComponent(username), { headers: igHeaders(ws) });
+      const u = json && json.data && json.data.user;
+      if (u) return u;
+      seen.push(name + ':' + status);
+    } catch (e) { seen.push(name + ':err'); }
   }
-  fail('إنستقرام رفض يعطي بيانات الحساب (ممكن حجب مؤقت أو الجلسة انتهت)');
+  // آخر محاولة مع الجلسة: البحث يعطينا رقم الحساب، وبعدين معلوماته
+  if (sess) {
+    try {
+      const { json } = await getJSON('https://www.instagram.com/web/search/topsearch/?context=user&query=' + encodeURIComponent(username), { headers: igHeaders(true) });
+      const hit = json && (json.users || []).map(x => x.user).find(x => x && x.username && x.username.toLowerCase() === username.toLowerCase());
+      if (hit) {
+        const id = hit.pk || hit.pk_id || hit.id;
+        const r2 = await getJSON('https://www.instagram.com/api/v1/users/' + id + '/info/', { headers: igHeaders(true) });
+        const u = r2.json && r2.json.user;
+        if (u) return { ...u, id: String(u.pk || id), profile_pic_url_hd: (u.hd_profile_pic_url_info && u.hd_profile_pic_url_info.url) || u.profile_pic_url };
+        return { id: String(id), username: hit.username, profile_pic_url: hit.profile_pic_url };
+      }
+      seen.push('search:none');
+    } catch (e) { seen.push('search:err'); }
+  }
+  if (seen.length && seen.every(x => /:404$|search:none/.test(x))) fail('حساب إنستقرام غير موجود: ' + username);
+  fail('إنستقرام رفض يعطي بيانات الحساب (' + seen.join(' ') + ')');
 }
 async function igAvatar(username) { return tag(await igAvatarRaw(username), username); }
 async function igAvatarRaw(username) {
@@ -682,6 +705,7 @@ module.exports = async (req, res) => {
         out.items = j && j.items ? j.items.length : 0;
         if (j && j.items && j.items[0]) out.types = (j.items[0].carousel_media || [j.items[0]]).map(x => x.media_type);
       } catch (e) { out.error = (e && e.message) + (e && e.cause ? ' (' + (e.cause.code || e.cause.message) + ')' : ''); }
+      try { const u = await igUser(q.get('user') || 'cristiano'); out.user = { id: u.id, username: u.username }; } catch (e) { out.userError = e.message; }
       res.end(JSON.stringify(out)); return;
     }
     const raw = q.get('url') || '';
