@@ -39,7 +39,7 @@ const fontStatus = {};
 let fontsP = null;
 function ensureFonts() {
   if (!fontsP) {
-    fontsP = Promise.all(Object.entries(FONT_URLS).map(async ([name, urls]) => {
+    const loadOne = async ([name, urls]) => {
       for (const dir of FONT_DIRS) {
         const f = path.join(dir, LOCAL_FONTS[name]);
         try {
@@ -57,7 +57,12 @@ function ensureFonts() {
           return;
         } catch (e) { fontStatus[name] = 'error ' + (e && e.message) + ' ' + u; }
       }
-    })).catch(() => {});
+    };
+    // إيموجي Google احتياط فقط: ما ينحمّل إلا إذا فشل إيموجي تويتر (ملفه كبير ويبطّئ التشغيل)
+    const main = Object.entries(FONT_URLS).filter(([n]) => n !== 'Emoji');
+    fontsP = Promise.all(main.map(loadOne))
+      .then(() => { if (!String(fontStatus.Twemoji || '').startsWith('ok')) return loadOne(['Emoji', FONT_URLS.Emoji]); fontStatus.Emoji = 'skipped (Twemoji ok)'; })
+      .catch(() => {});
   }
   return fontsP;
 }
