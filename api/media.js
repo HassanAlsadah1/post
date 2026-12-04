@@ -500,10 +500,35 @@ async function barImage(buf, tag) {
   return cv.encode('jpeg', 95);
 }
 
-async function tagImage(src, tag, mode) {
-  const r = await fetch(src, { headers: { 'User-Agent': UA_WEB }, signal: AbortSignal.timeout(20000) });
-  if (!r.ok) fail('ما قدرت أجيب الصورة (HTTP ' + r.status + ')');
-  let buf = Buffer.from(await r.arrayBuffer());
+// نجيب الصورة بأكثر من طريقة؛ إنستقرام أحياناً يرفض (403) فنجيب رابط جديد للبوست ونعيد
+async function grabImage(src, meta) {
+  const tries = [
+    { 'User-Agent': UA_IPHONE, 'Accept': 'image/avif,image/webp,image/jpeg,*/*', 'Referer': 'https://www.instagram.com/' },
+    { 'User-Agent': UA_WEB, 'Accept': 'image/*,*/*' },
+    {}
+  ];
+  let last = 0;
+  const go = async u => {
+    for (const h of tries) {
+      try { const r = await fetch(u, { headers: h, signal: AbortSignal.timeout(12000) }); last = r.status; if (r.ok) return Buffer.from(await r.arrayBuffer()); } catch (e) {}
+    }
+    return null;
+  };
+  let buf = await go(src);
+  if (!buf && meta && meta.p) {
+    try {
+      const fresh = await igPost(meta.p);
+      const it = fresh[(meta.n || 1) - 1];
+      const u2 = it && (it.type === 'photo' ? it.url : it.thumb);
+      if (u2) buf = await go(u2);
+    } catch (e) {}
+  }
+  if (!buf) { const e = new Error('ما قدرت أجيب الصورة (HTTP ' + last + ')'); e.noimg = true; throw e; }
+  return buf;
+}
+
+async function tagImage(src, tag, mode, meta) {
+  let buf = await grabImage(src, meta);
   if (!(buf[0] === 0xFF && buf[1] === 0xD8)) {
     // مو JPEG (مثل WebP أو PNG): نحوّلها JPEG بأعلى جودة عشان نقدر نكتب الوسم
     const { loadImage, createCanvas } = require('@napi-rs/canvas');
@@ -588,9 +613,16 @@ module.exports = async (req, res) => {
       const s64 = pm ? pm[2] : (q.get('s') || '').replace(/\.jpg$/, '');
       const acc = pm ? pm[1] : (q.get('a') || q.get('tag') || '');
       const tg = acc ? '@' + acc.replace(/^@/, '') : '';
-      const src = s64 ? Buffer.from(s64, 'base64url').toString('utf8') : (q.get('src') || '');
+      let src = s64 ? Buffer.from(s64, 'base64url').toString('utf8') : (q.get('src') || '');
+      let meta = null;
+      if (src.startsWith('{')) { try { meta = JSON.parse(src); src = meta.u || ''; } catch (e) {} }
       if (!/^https?:\/\//.test(src)) fail('رابط الصورة وصل ناقص للسيرفر (اتأكد ما فيه URL Encode قبل Get Contents)');
-      const img = await tagImage(src, tg, q.get('mode') || '');
+      let img;
+      try { img = await tagImage(src, tg, q.get('mode') || '', meta); }
+      catch (e) {
+        // آخر حل: نحوّلك على الصورة الأصلية مباشرة (تنحفظ بدون اسم الحساب بس ما تخرب)
+        res.statusCode = 302; res.setHeader('Location', src); res.end(); return;
+      }
       res.statusCode = 200;
       res.setHeader('Content-Type', 'image/jpeg');
       res.setHeader('Content-Disposition', 'inline; filename="' + (tg || 'photo').replace(/[^\w.@-]/g, '') + '.jpg"');
@@ -656,7 +688,12 @@ module.exports = async (req, res) => {
       const origin = 'https://' + (req.headers && req.headers.host || 'post-five-gamma.vercel.app');
       const a = account.replace(/^@/, '').replace(/[^A-Za-z0-9._-]/g, '');
       const md = q.get('tag') === 'bar' ? '?mode=bar' : '';
-      items = items.map(x => x.type === 'photo' ? { ...x, url: `${origin}/i/${a}/${Buffer.from(x.url, 'utf8').toString('base64url')}.jpg${md}` } : x);
+      items = items.map(x => {
+        if (x.type !== 'photo') return x;
+        const p = /^ig/.test(x.post || '') && /^[A-Za-z0-9_-]+$/.test(x.post.slice(2)) ? x.post.slice(2) : '';
+        const payload = p ? JSON.stringify({ u: x.url, p, n: +(((x.name || '').match(/_(\d+)\.jpg$/) || [])[1] || x.index) }) : x.url;
+        return { ...x, url: `${origin}/i/${a}/${Buffer.from(payload, 'utf8').toString('base64url')}.jpg${md}` };
+      });
     }
     // pick=رقم بوست,رقم بوست… (من قائمة posts) يحمّل البوستات المختارة بس
     if (q.get('pick')) {
