@@ -4,21 +4,41 @@
 
 const { createCanvas, loadImage, GlobalFonts } = require('@napi-rs/canvas');
 
+// كل خط له أكثر من رابط احتياطي، يجرّبها بالترتيب لين ينجح واحد
 const FONT_URLS = {
-  'Plex Regular': 'https://cdn.jsdelivr.net/gh/google/fonts@main/ofl/ibmplexsansarabic/IBMPlexSansArabic-Regular.ttf',
-  'Plex Bold': 'https://cdn.jsdelivr.net/gh/google/fonts@main/ofl/ibmplexsansarabic/IBMPlexSansArabic-Bold.ttf',
-  'Emoji': 'https://cdn.jsdelivr.net/gh/googlefonts/noto-emoji@main/fonts/NotoColorEmoji.ttf'
+  'Plex Regular': [
+    'https://cdn.jsdelivr.net/gh/google/fonts@main/ofl/ibmplexsansarabic/IBMPlexSansArabic-Regular.ttf',
+    'https://raw.githubusercontent.com/google/fonts/main/ofl/ibmplexsansarabic/IBMPlexSansArabic-Regular.ttf'
+  ],
+  'Plex Bold': [
+    'https://cdn.jsdelivr.net/gh/google/fonts@main/ofl/ibmplexsansarabic/IBMPlexSansArabic-Bold.ttf',
+    'https://raw.githubusercontent.com/google/fonts/main/ofl/ibmplexsansarabic/IBMPlexSansArabic-Bold.ttf'
+  ],
+  'Emoji': [
+    'https://raw.githubusercontent.com/googlefonts/noto-emoji/main/fonts/NotoColorEmoji.ttf',
+    'https://github.com/googlefonts/noto-emoji/raw/main/fonts/NotoColorEmoji.ttf',
+    'https://cdn.jsdelivr.net/gh/googlefonts/noto-emoji@main/fonts/NotoColorEmoji.ttf',
+    'https://raw.githubusercontent.com/google/fonts/main/ofl/notocoloremoji/NotoColorEmoji-Regular.ttf'
+  ]
 };
 const FAMILY = '"IBM Plex Sans Arabic", "Noto Color Emoji", "DejaVu Sans", sans-serif';
 
+const fontStatus = {};
 let fontsP = null;
 function ensureFonts() {
   if (!fontsP) {
-    fontsP = Promise.all(Object.values(FONT_URLS).map(async u => {
-      try {
-        const r = await fetch(u);
-        if (r.ok) GlobalFonts.register(Buffer.from(await r.arrayBuffer()));
-      } catch (e) { /* يكمل بالخط الاحتياطي */ }
+    fontsP = Promise.all(Object.entries(FONT_URLS).map(async ([name, urls]) => {
+      for (const u of urls) {
+        try {
+          const r = await fetch(u, { redirect: 'follow' });
+          if (!r.ok) { fontStatus[name] = 'HTTP ' + r.status + ' ' + u; continue; }
+          const buf = Buffer.from(await r.arrayBuffer());
+          if (buf.length < 10000) { fontStatus[name] = 'too small ' + u; continue; }
+          GlobalFonts.register(buf);
+          fontStatus[name] = 'ok ' + Math.round(buf.length / 1024) + 'KB ' + u;
+          return;
+        } catch (e) { fontStatus[name] = 'error ' + (e && e.message) + ' ' + u; }
+      }
     })).catch(() => {});
   }
   return fontsP;
@@ -292,6 +312,11 @@ async function cardFromLink(link, opts) {
 module.exports = async (req, res) => {
   try {
     const q = new URL(req.url, 'http://localhost').searchParams;
+    if (q.get('debug') === 'fonts') {
+      await ensureFonts();
+      res.statusCode = 200; res.setHeader('Content-Type', 'application/json; charset=utf-8'); res.setHeader('Cache-Control', 'no-store');
+      res.end(JSON.stringify({ fontStatus, families: GlobalFonts.families.map(f => f.family) }, null, 2)); return;
+    }
     if (q.get('debug') === '1') {
       const ig = (q.get('url') || '').match(/instagram\.com\/(?:[^/\s]+\/)?(?:p|reel|reels|tv)\/([A-Za-z0-9_-]+)/);
       res.statusCode = 200; res.setHeader('Content-Type', 'application/json; charset=utf-8'); res.setHeader('Cache-Control', 'no-store');
