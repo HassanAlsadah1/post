@@ -608,13 +608,25 @@ module.exports = async (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   try {
     // رابط الصورة الموسومة صار مسار بدون ? و & و % :  /i/<الحساب>/<base64>.jpg
-    const pm = (req.url || '').match(/\/i\/([A-Za-z0-9._-]+)\/([A-Za-z0-9_-]+)/);
-    if (pm || q.get('tagimg') === '1') {
-      const s64 = pm ? pm[2] : (q.get('s') || '').replace(/\.jpg$/, '');
-      const acc = pm ? pm[1] : (q.get('a') || q.get('tag') || '');
+    // الشكل: /i/<الحساب>/p/<كود البوست>/<رقم>.jpg  (إنستقرام، قصير)
+    //    أو: /i/<الحساب>/<base64 مقسّم على أجزاء قصيرة>.jpg  (الباقي)
+    let ipath = '';
+    const um = (req.url || '').split('?')[0].match(/^\/i\/(.+)$/);
+    if (um) ipath = um[1]; else if (q.get('ip')) ipath = q.get('ip');
+    if (ipath || q.get('tagimg') === '1') {
+      let acc = q.get('a') || q.get('tag') || '', s64 = (q.get('s') || '').replace(/\.jpg$/, ''), meta = null, src = '';
+      if (ipath) {
+        const segs = decodeURIComponent(ipath).replace(/\.jpg$/, '').split('/').filter(Boolean);
+        acc = segs.shift() || '';
+        if (segs[0] === 'p' && segs[1]) {
+          meta = { p: segs[1], n: +segs[2] || 1 };
+          const fresh = await igPost(meta.p);
+          const it = fresh[meta.n - 1];
+          src = it ? (it.type === 'photo' ? it.url : it.thumb) : '';
+        } else s64 = segs.join('');
+      }
       const tg = acc ? '@' + acc.replace(/^@/, '') : '';
-      let src = s64 ? Buffer.from(s64, 'base64url').toString('utf8') : (q.get('src') || '');
-      let meta = null;
+      if (!src) src = s64 ? Buffer.from(s64, 'base64url').toString('utf8') : (q.get('src') || '');
       if (src.startsWith('{')) { try { meta = JSON.parse(src); src = meta.u || ''; } catch (e) {} }
       if (!/^https?:\/\//.test(src)) fail('رابط الصورة وصل ناقص للسيرفر (اتأكد ما فيه URL Encode قبل Get Contents)');
       let img;
@@ -691,8 +703,11 @@ module.exports = async (req, res) => {
       items = items.map(x => {
         if (x.type !== 'photo') return x;
         const p = /^ig/.test(x.post || '') && /^[A-Za-z0-9_-]+$/.test(x.post.slice(2)) ? x.post.slice(2) : '';
-        const payload = p ? JSON.stringify({ u: x.url, p, n: +(((x.name || '').match(/_(\d+)\.jpg$/) || [])[1] || x.index) }) : x.url;
-        return { ...x, url: `${origin}/i/${a}/${Buffer.from(payload, 'utf8').toString('base64url')}.jpg${md}` };
+        const n = +(((x.name || '').match(/_(\d+)\.jpg$/) || [])[1] || x.index);
+        if (p) return { ...x, url: `${origin}/i/${a}/p/${p}/${n}.jpg${md}` };
+        // رابط طويل: نقسمه أجزاء قصيرة عشان الاختصار ما يقصّه
+        const b = Buffer.from(x.url, 'utf8').toString('base64url').match(/.{1,80}/g).join('/');
+        return { ...x, url: `${origin}/i/${a}/${b}.jpg${md}` };
       });
     }
     // pick=رقم بوست,رقم بوست… (من قائمة posts) يحمّل البوستات المختارة بس
