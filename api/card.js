@@ -1,5 +1,7 @@
 // GET /api/card?url=<رابط تغريدة X أو بوست إنستقرام>
 // اختياري: &theme=dim|dark|light  &bg=white|none|blue|soft  &stats=1  &logo=1
+//          &size=story (9:16)  &brand=اسم_حسابك  &tr=0 (بدون ترجمة)  &orig=0 (بدون النص الأصلي)
+// إعدادات Vercel: GEMINI_API_KEY (للترجمة)، BRAND (اسم حسابك الافتراضي)
 // يرجّع صورة PNG للكرت.
 
 const { createCanvas, loadImage, GlobalFonts } = require('@napi-rs/canvas');
@@ -14,6 +16,10 @@ const FONT_URLS = {
     'https://cdn.jsdelivr.net/gh/google/fonts@main/ofl/ibmplexsansarabic/IBMPlexSansArabic-Bold.ttf',
     'https://raw.githubusercontent.com/google/fonts/main/ofl/ibmplexsansarabic/IBMPlexSansArabic-Bold.ttf'
   ],
+  'Twemoji': [
+    'https://github.com/mozilla/twemoji-colr/releases/download/v0.7.0/Twemoji.Mozilla.ttf',
+    'https://cdn.jsdelivr.net/gh/mozilla/twemoji-colr@master/Twemoji.Mozilla.ttf'
+  ],
   'Emoji': [
     'https://raw.githubusercontent.com/googlefonts/noto-emoji/main/fonts/NotoColorEmoji.ttf',
     'https://github.com/googlefonts/noto-emoji/raw/main/fonts/NotoColorEmoji.ttf',
@@ -21,13 +27,25 @@ const FONT_URLS = {
     'https://raw.githubusercontent.com/google/fonts/main/ofl/notocoloremoji/NotoColorEmoji-Regular.ttf'
   ]
 };
-const FAMILY = '"IBM Plex Sans Arabic", "Noto Color Emoji", "DejaVu Sans", sans-serif';
+const FAMILY = '"IBM Plex Sans Arabic", "Twemoji Mozilla", "Noto Color Emoji", "DejaVu Sans", sans-serif';
+
+const fs = require('fs');
+const path = require('path');
+// الخطوط تنزل وقت البناء داخل مجلد fonts (سكربت scripts/fetch-fonts.js)، ولو ما لقاها يحمّلها من النت
+const LOCAL_FONTS = { 'Plex Regular': 'Plex-Regular.ttf', 'Plex Bold': 'Plex-Bold.ttf', 'Twemoji': 'Twemoji.ttf', 'Emoji': 'NotoColorEmoji.ttf' };
+const FONT_DIRS = [path.join(__dirname, '..', 'fonts'), path.join(process.cwd(), 'fonts')];
 
 const fontStatus = {};
 let fontsP = null;
 function ensureFonts() {
   if (!fontsP) {
     fontsP = Promise.all(Object.entries(FONT_URLS).map(async ([name, urls]) => {
+      for (const dir of FONT_DIRS) {
+        const f = path.join(dir, LOCAL_FONTS[name]);
+        try {
+          if (fs.existsSync(f) && fs.statSync(f).size > 10000) { GlobalFonts.registerFromPath(f); fontStatus[name] = 'ok local ' + f; return; }
+        } catch (e) {}
+      }
       for (const u of urls) {
         try {
           const r = await fetch(u, { redirect: 'follow' });
@@ -35,7 +53,7 @@ function ensureFonts() {
           const buf = Buffer.from(await r.arrayBuffer());
           if (buf.length < 10000) { fontStatus[name] = 'too small ' + u; continue; }
           GlobalFonts.register(buf);
-          fontStatus[name] = 'ok ' + Math.round(buf.length / 1024) + 'KB ' + u;
+          fontStatus[name] = 'ok net ' + Math.round(buf.length / 1024) + 'KB ' + u;
           return;
         } catch (e) { fontStatus[name] = 'error ' + (e && e.message) + ' ' + u; }
       }
@@ -126,6 +144,28 @@ function parseEmbed(html) {
   if (un) out.handle = decode(un[1]).trim();
   const im = html.match(/<img[^>]+class="EmbeddedMediaImage"[^>]+src="([^"]+)"/) || html.match(/<img[^>]+src="([^"]+)"[^>]+class="EmbeddedMediaImage"/);
   if (im) out.image = decode(im[1]);
+  // البيانات المخفية داخل الصفحة (JSON): الكابشن الكامل، كل صور البوست بمقاسها، التاريخ، صاحب الحساب
+  const lvl1 = html.replace(/\\(["\\/])/g, '$1');
+  const u = /"(display_url|edge_media_to_caption)"/.test(html) ? html : lvl1;
+  const V = '((?:[^"\\\\]|\\\\.)*)';
+  const js = v => { try { return JSON.parse('"' + v + '"'); } catch (e) { return v; } };
+  const cj = u.match(new RegExp('"edge_media_to_caption":\\{"edges":\\[\\{"node":\\{"text":"' + V + '"'));
+  if (cj && js(cj[1]).length > (out.caption || '').length) out.caption = js(cj[1]);
+  const urls = [], vids = [];
+  for (const m of u.matchAll(new RegExp('"display_url":"' + V + '"', 'g'))) {
+    const x = js(m[1]); if (urls.includes(x)) continue;
+    const a = u.lastIndexOf('{', m.index), b = u.indexOf('}', m.index);
+    urls.push(x); vids.push(/"is_video":true/.test(u.slice(a, b)));
+  }
+  if (urls.length) { out.images = urls.slice(0, 4); out.videos = vids.slice(0, 4); }
+  const ow = u.match(/"owner":\{([\s\S]{0,1500}?)\}/);
+  if (ow) {
+    const pp = ow[1].match(new RegExp('"profile_pic_url":"' + V + '"')); if (pp) out.avatar = js(pp[1]);
+    const fn = ow[1].match(new RegExp('"full_name":"' + V + '"')); if (fn) out.name = js(fn[1]);
+    const us = ow[1].match(new RegExp('"username":"' + V + '"')); if (us) out.handle = js(us[1]);
+    if (/"is_verified":true/.test(ow[1])) out.verified = true;
+  }
+  const ts = u.match(/"taken_at_timestamp":(\d+)/); if (ts) out.ts = +ts[1] * 1000;
   return out;
 }
 
@@ -164,15 +204,63 @@ async function fromIG(code, isReel) {
   let cap = e.caption || '';
   for (const c of [pick(desc), pick(title)]) if (c.length > cap.length) cap = c;
   const handle = e.handle || (desc.match(/-\s*([\w.]+)\s+on\s/) || [])[1] || '';
-  const name = (title.split(/\s+on Instagram/)[0] || '').trim() || handle;
+  const name = e.name || (title.split(/\s+on Instagram/)[0] || '').trim() || handle;
   const lk = (desc.match(/^([\d.,]+[KMkm]?)\s+likes?/) || [])[1];
   const toNum = v => { if (!v) return 0; const m = /[Kk]$/.test(v) ? 1e3 : /[Mm]$/.test(v) ? 1e6 : 1; return parseFloat(v.replace(/,/g, '')) * m; };
   const dm = desc.match(/on ([A-Z][a-z]+ \d{1,2}, \d{4})/);
-  const [avatar, photo] = await Promise.all([img(e.avatar), img(d.image || e.image)]);
+  const srcs = e.images && e.images.length ? e.images : [e.image || d.image].filter(Boolean);
+  const [avatar, ...photos] = await Promise.all([img(e.avatar), ...srcs.map(img)]);
   return {
-    name, handle, avatar, verified: false, text: clean(cap), date: dm ? fmtDay(Date.parse(dm[1])) : '',
-    media: photo ? [{ img: photo, video: isReel }] : [], quote: null, stats: { likes: toNum(lk) }
+    name, handle, avatar, verified: !!e.verified, text: clean(cap),
+    date: e.ts ? fmtDate(e.ts) : dm ? fmtDay(Date.parse(dm[1])) : '',
+    media: photos.map((p, i) => ({ img: p, video: e.videos ? !!e.videos[i] : (isReel && i === 0) })).filter(m => m.img),
+    quote: null, stats: { likes: toNum(lk) }
   };
+}
+
+// ---------- الترجمة حسب السياق (Gemini) ----------
+const GEMINI_MODELS = [process.env.GEMINI_MODEL, 'gemini-flash-latest', 'gemini-flash-lite-latest'].filter(Boolean);
+const TR_PROMPT = `أنت محرر أخبار رياضية عربي محترف. ترجم النصوص التالية إلى العربية الفصحى بأسلوب الأخبار الرياضية.
+القواعد:
+- ترجم المعنى والسياق، لا الكلمات حرفياً. التعابير الاصطلاحية تُترجم بمعناها (مثال: "It's raining cats and dogs" = "تمطر بغزارة").
+- اكتب أسماء اللاعبين والأندية والمدربين بالإملاء العربي المتعارف عليه في الإعلام الرياضي.
+- اترك كما هي: "Here we go" والإيموجي والأرقام والنتائج والوسوم (#) والإشارات (@).
+- لا تضف أي معلومة غير موجودة، ولا تحذف شيئاً.
+- حافظ على درجة اليقين: الإشاعة تبقى إشاعة ("reportedly" = "بحسب التقارير")، والرسمي يبقى رسمياً.
+- حافظ على فواصل الأسطر.
+أرجع JSON فقط بنفس المفاتيح وقيمها مترجمة.
+النصوص:
+`;
+
+async function translate(S) {
+  const key = process.env.GEMINI_API_KEY;
+  if (!key) return;
+  const needs = t => t && !isRTL(t) && /[A-Za-z]{3}/.test(t);
+  const jobs = {};
+  if (needs(S.text)) jobs.text = S.text;
+  if (S.quote && needs(S.quote.text)) jobs.quote = S.quote.text;
+  if (!Object.keys(jobs).length) return;
+  for (const model of GEMINI_MODELS) {
+    try {
+      const ac = new AbortController(); const tm = setTimeout(() => ac.abort(), 15000);
+      const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+        method: 'POST', signal: ac.signal,
+        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
+        body: JSON.stringify({
+          contents: [{ role: 'user', parts: [{ text: TR_PROMPT + JSON.stringify(jobs, null, 2) }] }],
+          generationConfig: { temperature: 0.3, responseMimeType: 'application/json' }
+        })
+      });
+      clearTimeout(tm);
+      if (!r.ok) continue;
+      const j = await r.json();
+      const txt = (((j.candidates || [])[0] || {}).content || {}).parts?.map(p => p.text || '').join('') || '';
+      const out = JSON.parse(txt.replace(/^```(?:json)?\s*|\s*```$/g, ''));
+      if (out.text && jobs.text) { S.original = S.text; S.text = String(out.text).trim(); S.translated = true; }
+      if (out.quote && jobs.quote) { S.quote.text = String(out.quote).trim(); }
+      return;
+    } catch (e) { /* نجرب الموديل اللي بعده */ }
+  }
 }
 
 // ---------- الرسم ----------
@@ -233,12 +321,24 @@ function media(ctx, x, y, w, items, c) {
 const F = (w, px) => `${w} ${px}px ${FAMILY}`;
 function setDir(ctx, rtl) { try { ctx.direction = rtl ? 'rtl' : 'ltr'; } catch (e) {} ctx.textAlign = rtl ? 'right' : 'left'; }
 
+// الإيموجي ترفع خط الأساس لما تكون في السطر، فنرسم من خط الأساس الثابت بدل أعلى السطر
+function steadyText(ctx) {
+  if (ctx.__steady) return; ctx.__steady = true;
+  const ft = ctx.fillText.bind(ctx);
+  ctx.fillText = (t, x, y) => {
+    if (ctx.textBaseline !== 'top') return ft(t, x, y);
+    const px = +((/(\d+(?:\.\d+)?)px/.exec(ctx.font) || [0, 40])[1]);
+    ctx.textBaseline = 'alphabetic'; ft(t, x, y + px * 0.93); ctx.textBaseline = 'top';
+  };
+}
+
 function render(ctx, S, o, H) {
+  steadyText(ctx);
   const c = THEMES[o.theme] || THEMES.dim, bg = o.bg, W = 1080, P = bg ? 64 : 0, cw = W - 2 * P, pad = 58, L = P + pad, R = P + cw - pad, inner = R - L;
   const rtl = S.text ? isRTL(S.text) : /[\u0600-\u06FF]/.test(S.name || '');
   ctx.textBaseline = 'top';
   if (bg) {
-    const gr = ctx.createLinearGradient(0, 0, W, H); gr.addColorStop(0, bg[0]); gr.addColorStop(1, bg[1]); ctx.fillStyle = gr; ctx.fillRect(0, 0, W, H);
+    if (!o.transparent) { const gr = ctx.createLinearGradient(0, 0, W, H); gr.addColorStop(0, bg[0]); gr.addColorStop(1, bg[1]); ctx.fillStyle = gr; ctx.fillRect(0, 0, W, H); }
     ctx.save(); ctx.shadowColor = 'rgba(0,0,0,.25)'; ctx.shadowBlur = 60; ctx.shadowOffsetY = 20; ctx.fillStyle = c.card; rr(ctx, P, P, cw, H - 2 * P, 40); ctx.fill(); ctx.restore();
   } else { ctx.fillStyle = c.card; ctx.fillRect(0, 0, W, H); }
   let y = P + pad;
@@ -263,6 +363,14 @@ function render(ctx, S, o, H) {
     for (const ln of wrap(ctx, S.text, inner)) { setDir(ctx, ln.rtl); ctx.fillText(ln.t, ln.rtl ? R : L, y); y += ln.t ? 68 : 34; }
     y += 18;
   }
+  // النص الأصلي تحت الترجمة
+  if (S.translated && o.orig && S.original) {
+    ctx.fillStyle = c.line; ctx.fillRect(L, y, inner, 2); y += 22;
+    setDir(ctx, true); ctx.font = F(700, 26); ctx.fillStyle = c.sub; ctx.fillText('النص الأصلي', R, y); y += 44;
+    ctx.font = F(400, 32); let ol = wrap(ctx, S.original, inner); if (ol.length > 5) { ol = ol.slice(0, 5); ol[4].t += ' …'; }
+    for (const ln of ol) { setDir(ctx, ln.rtl); ctx.fillText(ln.t, ln.rtl ? R : L, y); y += ln.t ? 48 : 24; }
+    y += 24;
+  }
   if (S.media.length) y += media(ctx, L, y, inner, S.media, c) + 30;
   // الاقتباس
   if (S.quote) {
@@ -278,7 +386,16 @@ function render(ctx, S, o, H) {
   }
   // التذييل
   setDir(ctx, rtl); const sx = rtl ? R : L;
-  if (S.date) { ctx.font = F(400, 30); ctx.fillStyle = c.sub; ctx.fillText(S.date, sx, y); y += 48; }
+  if (S.date || o.brand) {
+    if (S.date) { ctx.font = F(400, 30); ctx.fillStyle = c.sub; ctx.fillText(S.date, sx, y); }
+    if (o.brand) {
+      ctx.font = F(700, 30); ctx.fillStyle = c.ink; ctx.globalAlpha = .75;
+      try { ctx.direction = isRTL(o.brand) ? 'rtl' : 'ltr'; } catch (e) {}
+      ctx.textAlign = rtl ? 'left' : 'right'; ctx.fillText(o.brand, rtl ? L : R, y); ctx.globalAlpha = 1;
+      setDir(ctx, rtl);
+    }
+    y += 48;
+  }
   if (o.stats && S.stats) {
     const st = S.stats; ctx.fillStyle = c.line; ctx.fillRect(L, y + 8, inner, 2); y += 34;
     const parts = [[st.replies, 'رد'], [st.retweets, 'إعادة نشر'], [st.likes, 'إعجاب'], [st.views, 'مشاهدة']].filter(p => p[0]);
@@ -294,11 +411,26 @@ function render(ctx, S, o, H) {
 }
 
 async function makeCard(S, o) {
+  const c = THEMES[o.theme] || THEMES.dim;
+  const oo = o.story ? { ...o, bg: o.bg || [c.card, c.card], transparent: true } : o;
   const probe = createCanvas(1080, 6000);
-  const H = Math.ceil(render(probe.getContext('2d'), S, o, 6000));
+  const H = Math.ceil(render(probe.getContext('2d'), S, oo, 6000));
   const cv = createCanvas(1080, H);
-  render(cv.getContext('2d'), S, o, H);
-  return cv.encode('png');
+  render(cv.getContext('2d'), S, oo, H);
+  if (!o.story) return cv.encode('png');
+  // مقاس ستوري 9:16: الكرت في النص على نفس الخلفية
+  const SW = 1080, SH = 1920, bg = oo.bg, st = createCanvas(SW, SH), sx = st.getContext('2d');
+  const gr = sx.createLinearGradient(0, 0, 0, SH); gr.addColorStop(0, bg[0]); gr.addColorStop(1, bg[1]); sx.fillStyle = gr; sx.fillRect(0, 0, SW, SH);
+  const k = Math.min(1, (SH - 240) / H), dw = SW * k, dh = H * k;
+  sx.drawImage(cv, (SW - dw) / 2, (SH - dh) / 2, dw, dh);
+  return st.encode('png');
+}
+
+async function errorCard(msg, o) {
+  await ensureFonts();
+  const S = { name: 'تعذّر إنشاء الصورة', handle: '', avatar: null, verified: false,
+    text: String(msg || 'خطأ غير معروف') + '\n\nتأكد إن الرابط لتغريدة أو بوست عام، وجرّب مرة ثانية.', media: [], quote: null, date: '' };
+  return makeCard(S, { ...o, stats: false, logo: false });
 }
 
 async function cardFromLink(link, opts) {
@@ -306,10 +438,12 @@ async function cardFromLink(link, opts) {
   const ig = link.match(/instagram\.com\/(?:[^/\s]+\/)?(?:p|reel|reels|tv)\/([A-Za-z0-9_-]+)/);
   if (!x && !ig) throw new Error('الرابط مو تغريدة X ولا بوست إنستقرام');
   const [S] = await Promise.all([x ? fromX(x[1]) : fromIG(ig[1], /\/(reel|reels|tv)\//.test(link)), ensureFonts()]);
+  if (opts.tr) await translate(S);
   return makeCard(S, opts);
 }
 
 module.exports = async (req, res) => {
+  let opts = null;
   try {
     const q = new URL(req.url, 'http://localhost').searchParams;
     if (q.get('debug') === 'fonts') {
@@ -322,11 +456,15 @@ module.exports = async (req, res) => {
       res.statusCode = 200; res.setHeader('Content-Type', 'application/json; charset=utf-8'); res.setHeader('Cache-Control', 'no-store');
       res.end(JSON.stringify(ig ? await igDebug(ig[1]) : { error: 'not instagram' }, null, 2)); return;
     }
-    const opts = {
+    opts = {
       theme: THEMES[q.get('theme')] ? q.get('theme') : 'dim',
       bg: q.has('bg') && q.get('bg') in BGS ? BGS[q.get('bg')] : BGS.white,
       stats: q.get('stats') === '1',
-      logo: q.get('logo') === '1'
+      logo: q.get('logo') === '1',
+      tr: q.get('tr') !== '0',
+      orig: q.get('orig') !== '0',
+      brand: q.has('brand') ? q.get('brand') : (process.env.BRAND || ''),
+      story: q.get('size') === 'story'
     };
     const png = await cardFromLink(q.get('url') || '', opts);
     res.statusCode = 200;
@@ -334,10 +472,21 @@ module.exports = async (req, res) => {
     res.setHeader('Cache-Control', 'public, max-age=300, s-maxage=600');
     res.end(png);
   } catch (e) {
-    res.statusCode = 400;
-    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
-    res.end('خطأ: ' + (e && e.message || e));
+    // الخطأ يرجع كصورة عشان يبان في الاختصار
+    try {
+      const png = await errorCard(e && e.message || e, opts || { theme: 'dim', bg: BGS.white });
+      res.statusCode = 200;
+      res.setHeader('Content-Type', 'image/png');
+      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('X-Card-Error', encodeURIComponent(String(e && e.message || e)));
+      res.end(png);
+    } catch (e2) {
+      res.statusCode = 400;
+      res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+      res.end('خطأ: ' + (e && e.message || e));
+    }
   }
 };
 module.exports.makeCard = makeCard;
 module.exports.render = render;
+module.exports.errorCard = errorCard;
