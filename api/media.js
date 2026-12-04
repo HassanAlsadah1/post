@@ -507,6 +507,7 @@ module.exports = async (req, res) => {
       const img = await tagImage(q.get('src') || '', q.get('tag') || '');
       res.statusCode = 200;
       res.setHeader('Content-Type', 'image/jpeg');
+      res.setHeader('Content-Disposition', 'inline; filename="' + (q.get('tag') || 'photo').replace(/[^\w.@-]/g, '') + '.jpg"');
       res.setHeader('Cache-Control', 'public, max-age=86400');
       res.end(img); return;
     }
