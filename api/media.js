@@ -747,9 +747,9 @@ module.exports = async (req, res) => {
         if (x.type !== 'photo') return x;
         const p = /^ig/.test(x.post || '') && /^[A-Za-z0-9_-]+$/.test(x.post.slice(2)) ? x.post.slice(2) : '';
         const n = +(((x.name || '').match(/_(\d+)\.jpg$/) || [])[1] || x.index);
-        if (p) return { ...x, url: `${origin}/i/${a}/p/${p}/${n}.jpg${md}` };
-        // رابط طويل: نقسمه أجزاء قصيرة عشان الاختصار ما يقصّه
-        const b = Buffer.from(x.url, 'utf8').toString('base64url').match(/.{1,80}/g).join('/');
+        // الرابط الأصلي + (لإنستقرام) كود البوست احتياط لو رفض؛ مقسّم أجزاء قصيرة عشان الاختصار ما يقصّه
+        const payload = p ? JSON.stringify({ u: x.url, p, n }) : x.url;
+        const b = Buffer.from(payload, 'utf8').toString('base64url').match(/.{1,80}/g).join('/');
         return { ...x, url: `${origin}/i/${a}/${b}.jpg${md}` };
       });
     }
