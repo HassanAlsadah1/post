@@ -292,17 +292,20 @@ function pickMedia(o) {
 }
 async function apifyStories(username, storyPk) {
   const url = `https://api.apify.com/v2/acts/${APIFY_ACTOR}/run-sync-get-dataset-items?timeout=50&token=${encodeURIComponent(process.env.APIFY_TOKEN)}`;
-  const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ usernames: [username] }), signal: AbortSignal.timeout(55000) });
+  const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ usernames: [username], extractCaptionText: false, operationMode: 'storiesByUsername', maxAccounts: 1 }), signal: AbortSignal.timeout(55000) });
   const t = await r.text();
   let arr = null; try { arr = JSON.parse(t); } catch (e) {}
   if (!Array.isArray(arr)) fail('خدمة Apify ردت بخطأ (HTTP ' + r.status + '): ' + t.slice(0, 120));
-  const out = [];
+  const out = []; const nowS = Date.now() / 1000; let stale = 0;
   arr.forEach((it, i) => {
+    // نتجاهل الستوريات المنتهية (نسخ قديمة محفوظة عند الخدمة)
+    const exp = +(it.expiring_at || it.expiresAt || it.expires_at || 0);
+    if (exp && exp < nowS) { stale++; return; }
     const m = pickMedia(it); if (!m) return;
     const pk = String(it.pk || it.id || it.story_id || it.storyId || i);
     out.push({ url: m.url, type: m.type, name: `${pk}.${m.type === 'video' ? 'mp4' : 'jpg'}`, id: 'ig' + pk, sel: !!storyPk && pk.includes(String(storyPk)) });
   });
-  if (!out.length) fail('ما فيه ستوريات حالياً عند ' + username);
+  if (!out.length) fail(stale ? `خدمة Apify رجّعت ستوريات قديمة منتهية (${stale}) بدل الحالية` : 'ما فيه ستوريات حالياً عند ' + username);
   return tag(out, username);
 }
 async function igStories(username, storyPk) {
