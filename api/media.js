@@ -296,12 +296,36 @@ function pickMedia(o) {
   walk(o, '');
   return vids.length ? { url: vids[0], type: 'video' } : pics.length ? { url: pics[0], type: 'photo' } : null;
 }
+// لو نفس الحساب انسحب خلال آخر 15 دقيقة نستخدم نتيجته (الاختصار أحياناً يطلب مرتين) — مجاني
+async function apifyRecent(username) {
+  const tk = encodeURIComponent(process.env.APIFY_TOKEN);
+  try {
+    const r = await fetch(`https://api.apify.com/v2/acts/${APIFY_ACTOR}/runs?desc=1&limit=5&status=SUCCEEDED&token=${tk}`, { signal: AbortSignal.timeout(8000) });
+    const runs = ((await r.json()).data || {}).items || [];
+    for (const run of runs) {
+      if (Date.now() - new Date(run.startedAt).getTime() > 15 * 60 * 1000) break;
+      const inp = await (await fetch(`https://api.apify.com/v2/key-value-stores/${run.defaultKeyValueStoreId}/records/INPUT?token=${tk}`, { signal: AbortSignal.timeout(6000) })).json().catch(() => null);
+      const names = inp ? [inp.username].concat(inp.usernames || []).filter(Boolean).map(x => String(x).toLowerCase()) : [];
+      if (names.includes(username.toLowerCase())) {
+        const d = await fetch(`https://api.apify.com/v2/datasets/${run.defaultDatasetId}/items?token=${tk}`, { signal: AbortSignal.timeout(10000) });
+        const arr = await d.json().catch(() => null);
+        if (Array.isArray(arr)) return arr;
+      }
+    }
+  } catch (e) {}
+  return null;
+}
 async function apifyStories(username, storyPk) {
+  let cached = await apifyRecent(username);
+  if (cached) return apifyParse(cached, username, storyPk);
   const url = `https://api.apify.com/v2/acts/${APIFY_ACTOR}/run-sync-get-dataset-items?timeout=50&token=${encodeURIComponent(process.env.APIFY_TOKEN)}`;
   const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username, usernames: [username], includeUserInfo: false, includeStickers: false, extractCaptionText: false, operationMode: 'storiesByUsername', maxAccounts: 1 }), signal: AbortSignal.timeout(55000) });
   const t = await r.text();
   let arr = null; try { arr = JSON.parse(t); } catch (e) {}
   if (!Array.isArray(arr)) fail('خدمة Apify ردت بخطأ (HTTP ' + r.status + '): ' + t.slice(0, 120));
+  return apifyParse(arr, username, storyPk);
+}
+function apifyParse(arr, username, storyPk) {
   const out = []; const nowS = Date.now() / 1000; let stale = 0;
   arr.forEach((it, i) => {
     // نتجاهل الستوريات المنتهية (نسخ قديمة محفوظة عند الخدمة)
