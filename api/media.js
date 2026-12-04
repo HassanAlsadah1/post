@@ -940,6 +940,33 @@ module.exports = async (req, res) => {
       res.end(img); return;
     }
     // فحص رد Apify من آخر تشغيل (ما يكلّف شي): /api/media?debug=apify
+    if (q.get('debug') === 'tt2') {
+      const user = (q.get('user') || 'tiktok').replace(/^@/, '');
+      const out = { user, tries: [] };
+      try {
+        const { data } = await ttUniversal(user);
+        const u = data && data.__DEFAULT_SCOPE__ && data.__DEFAULT_SCOPE__['webapp.user-detail'] && data.__DEFAULT_SCOPE__['webapp.user-detail'].userInfo.user;
+        if (!u) { out.error = 'no user'; res.end(JSON.stringify(out)); return; }
+        out.secUid = u.secUid; out.uid = u.id; out.storyStatus = u.UserStoryStatus;
+        const sec = encodeURIComponent(u.secUid);
+        const dev = '&aid=1988&app_language=en&app_name=tiktok_web&browser_name=Mozilla&browser_platform=iPhone&channel=tiktok_web&device_platform=web_mobile&region=SA&os=ios';
+        const urls = [
+          ['story_item', 'https://www.tiktok.com/api/story/item_list/?secUid=' + sec + '&count=20&cursor=0' + dev],
+          ['post_item', 'https://www.tiktok.com/api/post/item_list/?secUid=' + sec + '&count=20&cursor=0&coverFormat=2' + dev],
+          ['story_i', 'https://www.tiktok.com/api/story/item_list/?secUid=' + sec + dev]
+        ];
+        for (const [name, url] of urls) {
+          try {
+            const r = await fetch(url, { headers: { 'User-Agent': UA_IPHONE, 'Referer': 'https://www.tiktok.com/@' + user, 'Accept': 'application/json' }, signal: AbortSignal.timeout(12000) });
+            const t = await r.text();
+            let j = null; try { j = JSON.parse(t); } catch (e) {}
+            out.tries.push({ name, status: r.status, len: t.length, hasItemList: !!(j && j.itemList), items: j && j.itemList ? j.itemList.length : 0, statusCode: j && (j.status_code != null ? j.status_code : j.statusCode), head: j ? '' : t.slice(0, 100).replace(/\s+/g, ' ') });
+            if (j && j.itemList && j.itemList.length) { const it = j.itemList[0]; out.firstItem = { id: it.id, awemeType: it.aweme_type || it.awemeType, hasVideo: !!it.video, hasImg: !!(it.imagePost || it.image_post_info) }; }
+          } catch (e) { out.tries.push({ name, err: String(e && e.message) }); }
+        }
+      } catch (e) { out.error = String(e && e.message); }
+      res.end(JSON.stringify(out, null, 1)); return;
+    }
     if (q.get('debug') === 'tt') {
       const user = (q.get('user') || 'tiktok').replace(/^@/, '');
       const out = { user };
