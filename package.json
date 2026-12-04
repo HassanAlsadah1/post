@@ -2,6 +2,9 @@
   "name": "post-card",
   "private": true,
   "engines": { "node": ">=20" },
+  "scripts": {
+    "vercel-build": "node scripts/fetch-fonts.js"
+  },
   "dependencies": {
     "@napi-rs/canvas": "0.1.100"
   }
