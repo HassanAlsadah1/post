@@ -410,12 +410,22 @@ function tagJpeg(buf, caption, keywords) {
   const res = Buffer.alloc(4); res.writeUInt32BE(iptc.length);
   const app13 = seg(0xED, Buffer.concat([Buffer.from('Photoshop 3.0\0', 'latin1'), Buffer.from('8BIM', 'latin1'), Buffer.from([0x04, 0x04, 0x00, 0x00]), res, iptc]));
   // EXIF ImageDescription: بعض طرق الحفظ تحتفظ بـ EXIF حتى لو مسحت XMP/IPTC
+  // EXIF: اسم الحساب يتكتب كـ «الكاميرا» (Make/Model) وكوصف، لأن تطبيق الصور يعرض الكاميرا وممكن يبحث فيها
   const exifFor = text => {
-    const v = Buffer.concat([Buffer.from(text, 'utf8'), Buffer.from([0])]);
-    const ifd = Buffer.alloc(2 + 12 + 4);
-    ifd.writeUInt16BE(1, 0); ifd.writeUInt16BE(0x010E, 2); ifd.writeUInt16BE(2, 4); ifd.writeUInt32BE(v.length, 6);
-    ifd.writeUInt32BE(8 + ifd.length, 10); ifd.writeUInt32BE(0, 14);
-    return seg(0xE1, Buffer.concat([Buffer.from('Exif\0\0', 'latin1'), Buffer.from([0x4D, 0x4D, 0x00, 0x2A, 0, 0, 0, 8]), ifd, v]));
+    const entries = [[0x010E, text], [0x010F, text], [0x0110, text]]; // ImageDescription, Make, Model
+    const vals = entries.map(([, t]) => Buffer.concat([Buffer.from(t, 'utf8'), Buffer.from([0])]));
+    const ifdLen = 2 + entries.length * 12 + 4;
+    const ifd = Buffer.alloc(ifdLen);
+    ifd.writeUInt16BE(entries.length, 0);
+    let off = 8 + ifdLen;
+    entries.forEach(([tag], k) => {
+      const p = 2 + k * 12, v = vals[k];
+      ifd.writeUInt16BE(tag, p); ifd.writeUInt16BE(2, p + 2); ifd.writeUInt32BE(v.length, p + 4);
+      if (v.length <= 4) v.copy(ifd, p + 8); else { ifd.writeUInt32BE(off, p + 8); off += v.length; }
+    });
+    ifd.writeUInt32BE(0, ifdLen - 4);
+    const data = vals.filter(v => v.length > 4);
+    return seg(0xE1, Buffer.concat([Buffer.from('Exif\0\0', 'latin1'), Buffer.from([0x4D, 0x4D, 0x00, 0x2A, 0, 0, 0, 8]), ifd, ...data]));
   };
   // نحط الوسوم بعد APP0/Exif ونشيل أي XMP/IPTC قديم
   let i = 2; const keep = [];
@@ -425,11 +435,11 @@ function tagJpeg(buf, caption, keywords) {
     const L = buf.readUInt16BE(i + 2);
     const body = buf.slice(i + 4, i + 2 + L);
     const isXmp = m === 0xE1 && body.slice(0, 28).toString('latin1') === 'http://ns.adobe.com/xap/1.0/';
-    if (!(isXmp || m === 0xED)) keep.push(buf.slice(i, i + 2 + L));
+    const isExif = m === 0xE1 && body.slice(0, 6).toString('latin1') === 'Exif\0\0';
+    if (!(isXmp || isExif || m === 0xED)) keep.push(buf.slice(i, i + 2 + L));
     i += 2 + L;
   }
-  const hasExif = keep.some(b => b[1] === 0xE1 && b.slice(4, 10).toString('latin1') === 'Exif\0\0');
-  const extra = hasExif ? [] : [exifFor(caption)];
+  const extra = [exifFor(caption)];
   return Buffer.concat([buf.slice(0, 2), ...keep, ...extra, app1, app13, buf.slice(i)]);
 }
 async function tagImage(src, tag) {
