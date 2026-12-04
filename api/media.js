@@ -270,7 +270,43 @@ async function igAllPosts(username, max) {
   return tag(out, username);
 }
 
+// ستوريات إنستقرام عن طريق Apify (رصيد مجاني 5$ بالشهر ≈ 1000 ستوري)
+const APIFY_ACTOR = process.env.APIFY_ACTOR || 'gordian~instagram-story-scraper';
+function pickMedia(o) {
+  // نطلع رابط الفيديو أو الصورة من أي شكل رد
+  const vids = [], pics = [];
+  const walk = (v, k) => {
+    if (!v) return;
+    if (typeof v === 'string') {
+      if (!/^https?:\/\//.test(v)) return;
+      const key = (k || '').toLowerCase();
+      if (/\.mp4|video/.test(v) && !/thumb|preview/.test(key) || /video/.test(key) && !/thumb|preview|cover/.test(key)) vids.push(v);
+      else if (/\.(jpe?g|webp|heic|png)|cdninstagram|fbcdn/.test(v) && !/profile|avatar|thumb/.test(key)) pics.push(v);
+      return;
+    }
+    if (Array.isArray(v)) return v.forEach(x => walk(x, k));
+    if (typeof v === 'object') for (const [kk, vv] of Object.entries(v)) walk(vv, kk);
+  };
+  walk(o, '');
+  return vids.length ? { url: vids[0], type: 'video' } : pics.length ? { url: pics[0], type: 'photo' } : null;
+}
+async function apifyStories(username, storyPk) {
+  const url = `https://api.apify.com/v2/acts/${APIFY_ACTOR}/run-sync-get-dataset-items?timeout=50&token=${encodeURIComponent(process.env.APIFY_TOKEN)}`;
+  const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ usernames: [username] }), signal: AbortSignal.timeout(55000) });
+  const t = await r.text();
+  let arr = null; try { arr = JSON.parse(t); } catch (e) {}
+  if (!Array.isArray(arr)) fail('خدمة Apify ردت بخطأ (HTTP ' + r.status + '): ' + t.slice(0, 120));
+  const out = [];
+  arr.forEach((it, i) => {
+    const m = pickMedia(it); if (!m) return;
+    const pk = String(it.pk || it.id || it.story_id || it.storyId || i);
+    out.push({ url: m.url, type: m.type, name: `${pk}.${m.type === 'video' ? 'mp4' : 'jpg'}`, id: 'ig' + pk, sel: !!storyPk && pk.includes(String(storyPk)) });
+  });
+  if (!out.length) fail('ما فيه ستوريات حالياً عند ' + username);
+  return tag(out, username);
+}
 async function igStories(username, storyPk) {
+  if (process.env.APIFY_TOKEN) return apifyStories(username, storyPk);
   // لو الرابط رابط ستوري: نعرف صاحب الحساب من الستوري نفسها (أضمن)
   if (storyPk && process.env.IG_SESSIONID) {
     try {
