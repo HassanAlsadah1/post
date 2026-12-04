@@ -584,6 +584,72 @@ async function igPost(code, imgIndex) {
   fail('إنستقرام ما أعطى البوست. أضف IG_SESSIONID في Vercel عشان يصير ثابت');
 }
 
+// تيك توك: نقرأ صفحة الحساب العامة ونطلّع الستوريات منها (بدون تسجيل دخول)
+async function ttUniversal(username) {
+  const { text } = await getHTML('https://www.tiktok.com/@' + username, UA_IPHONE, {
+    'Accept': 'text/html,application/xhtml+xml', 'Accept-Language': 'en-US,en;q=0.9'
+  });
+  const m = text.match(/<script id="__UNIVERSAL_DATA_FOR_REHYDRATION__"[^>]*>([\s\S]*?)<\/script>/);
+  if (!m) return { text, data: null };
+  let data = null; try { data = JSON.parse(m[1]); } catch (e) {}
+  return { text, data };
+}
+// نجمع كل عنصر ستوري من أي عمق في البيانات
+function collectStories(root) {
+  const out = []; const seen = new Set();
+  const pushItem = it => {
+    if (!it || typeof it !== 'object') return;
+    const id = it.id || it.aweme_id || it.awemeId || it.video_id;
+    const isStory = it.aweme_type === 150 || it.awemeType === 150 || it.storyType != null || it.story_type != null;
+    const vid = it.video && (it.video.playAddr || it.video.downloadAddr || (it.video.bitrateInfo && it.video.bitrateInfo[0]));
+    const imgs = (it.imagePost && it.imagePost.images) || (it.image_post_info && it.image_post_info.images);
+    if (!id || (!vid && !imgs)) return;
+    if (seen.has(String(id))) return; seen.add(String(id));
+    out.push({ raw: it, id: String(id), isStory });
+  };
+  const walk = (v, depth) => {
+    if (!v || depth > 8) return;
+    if (Array.isArray(v)) { v.forEach(x => walk(x, depth + 1)); return; }
+    if (typeof v === 'object') {
+      if ((v.id || v.aweme_id || v.awemeId) && (v.video || v.imagePost || v.image_post_info)) pushItem(v);
+      for (const k of Object.keys(v)) walk(v[k], depth + 1);
+    }
+  };
+  walk(root, 0);
+  return out;
+}
+function ttMediaFromItem(it, username, origin) {
+  const id = it.id;
+  const r = it.raw;
+  const imgs = (r.imagePost && r.imagePost.images) || (r.image_post_info && r.image_post_info.images);
+  if (imgs && imgs.length) {
+    return imgs.map((im, i) => {
+      const url = (im.imageURL && (im.imageURL.urlList || im.imageURL.url_list) || [])[0] || (im.display_image && (im.display_image.url_list || [])[0]) || im.url;
+      return { url, type: 'photo', name: `tt_${id}_${i + 1}.jpg`, id: `tt${id}_${i}`, thumb: url, post: 'tt' + id };
+    }).filter(x => x.url);
+  }
+  // فيديو: نحمّله وقت الطلب عن طريق tikwm (أعلى جودة بدون علامة)
+  const page = `https://www.tiktok.com/@${username}/video/${id}`;
+  const cover = (r.video && (r.video.cover || r.video.originCover)) || '';
+  return [{ url: `${origin}/api/media?redirect=1&url=${encodeURIComponent(page)}`, type: 'video', name: `tt_${id}.mp4`, id: 'tt' + id, thumb: cover, post: 'tt' + id }];
+}
+async function ttStories(username, storyId, origin) {
+  const { data } = await ttUniversal(username);
+  if (!data) fail('ما قدرت أقرأ صفحة حساب تيك توك');
+  const scope = data.__DEFAULT_SCOPE__ || {};
+  let found = collectStories(scope);
+  // نفضّل اللي محدد إنها ستوري؛ وإذا ما فيه علامة واضحة ناخذ الكل
+  const stories = found.filter(x => x.isStory);
+  const list = stories.length ? stories : found;
+  if (!list.length) fail('ما فيه ستوريات ظاهرة لهالحساب (أو خاص). جرّب حساب ثاني عنده دائرة ستوري');
+  let items = [];
+  list.forEach(it => { items = items.concat(ttMediaFromItem(it, username, origin)); });
+  items = items.filter(x => x.url);
+  if (storyId) items.forEach(x => { if (String(x.post) === 'tt' + storyId || x.id.includes(storyId)) x.sel = true; });
+  if (!items.length) fail('لقيت الستوريات بس ما طلعت روابط التحميل');
+  return tag(items, username);
+}
+
 // تيك توك: بدون علامة مائية وبأعلى جودة عن طريق tikwm
 async function ttPost(link) {
   const { json } = await getJSON('https://www.tikwm.com/api/?hd=1&url=' + encodeURIComponent(link), { headers: { 'User-Agent': UA_WEB } });
@@ -812,9 +878,10 @@ async function resolve(raw, mode, opt = {}) {
     if (avatar && user) return ttAvatar(user);
     if (user && parts.length === 1) {
       if (opt.kind === 'posts') return ttAllPosts(user, opt.max, opt.origin);
-      if (opt.kind === 'stories') fail('ستوريات تيك توك ما تنفع بدون تسجيل دخول حالياً');
-      return ttAvatar(user);
+      if (opt.kind === 'stories') return ttStories(user, '', opt.origin);
+      return ttStories(user, '', opt.origin);
     }
+    if (parts[1] === 'story' && parts[2]) return ttStories(user, parts[2], opt.origin);
     return ttPost(link);
   }
   if (avatar) fail('صورة البروفايل متاحة لـ X وإنستقرام وسناب وتيك توك');
@@ -873,6 +940,31 @@ module.exports = async (req, res) => {
       res.end(img); return;
     }
     // فحص رد Apify من آخر تشغيل (ما يكلّف شي): /api/media?debug=apify
+    if (q.get('debug') === 'tt') {
+      const user = (q.get('user') || 'tiktok').replace(/^@/, '');
+      const out = { user };
+      try {
+        const { text, data } = await ttUniversal(user);
+        out.htmlLen = text.length;
+        out.hasData = !!data;
+        if (data) {
+          const scope = data.__DEFAULT_SCOPE__ || {};
+          out.scopeKeys = Object.keys(scope);
+          const found = collectStories(scope);
+          out.itemsFound = found.length;
+          out.flaggedStory = found.filter(x => x.isStory).length;
+          out.sample = found.slice(0, 3).map(x => ({ id: x.id, isStory: x.isStory, keys: Object.keys(x.raw).slice(0, 20), hasVideo: !!x.raw.video, hasImg: !!(x.raw.imagePost || x.raw.image_post_info), awemeType: x.raw.aweme_type || x.raw.awemeType, storyType: x.raw.storyType || x.raw.story_type }));
+          // ابحث عن أي مفتاح فيه كلمة story في كامل البيانات
+          const storyKeys = [];
+          const walk = (v, path, d) => { if (!v || d > 6) return; if (typeof v === 'object') { for (const k of Object.keys(v)) { if (/stor/i.test(k)) storyKeys.push(path + '.' + k); walk(v[k], path + '.' + k, d + 1); } } };
+          walk(scope, '', 0);
+          out.storyKeys = storyKeys.slice(0, 30);
+        } else {
+          out.htmlHead = text.slice(0, 200).replace(/\s+/g, ' ');
+        }
+      } catch (e) { out.error = String(e && e.message); }
+      res.end(JSON.stringify(out, null, 1)); return;
+    }
     if (q.get('debug') === 'apify') {
       const r = await fetch(`https://api.apify.com/v2/acts/${APIFY_ACTOR}/runs/last/dataset/items?limit=3&token=${encodeURIComponent(process.env.APIFY_TOKEN || '')}`, { signal: AbortSignal.timeout(20000) });
       const t = await r.text(); let arr = null; try { arr = JSON.parse(t); } catch (e) {}
@@ -914,7 +1006,8 @@ module.exports = async (req, res) => {
       if (body == null) { const chunks = []; for await (const c of req) chunks.push(c); body = Buffer.concat(chunks).toString('utf8'); }
       if (Buffer.isBuffer(body)) body = body.toString('utf8');
       if (typeof body === 'string') { try { body = JSON.parse(body); } catch (e) { fail('الرد اللي وصل من إنستقرام مو JSON. ممكن الجلسة في الاختصار انتهت'); } }
-      posted = parseReel(body, '', q.get('pk') || '');
+      if (body && body.error) fail('سفاري: ' + body.error);
+      posted = parseReel(body, '', q.get('pk') || (body && body._pk) || '');
       // للصور: الرابط الأصلي (الجوال ينزّله) + رابط الوسم
       { const o = 'https://' + (req.headers && req.headers.host || 'post-five-gamma.vercel.app'); const ac = encodeURIComponent((posted.account || '').replace(/^@/, ''));
         posted.forEach(x => { if (x.type === 'photo') { x.src = x.url; x.tagurl = `${o}/api/media?tagbin=1&a=${ac}`; } else { x.src = x.url; } }); }
