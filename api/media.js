@@ -174,8 +174,20 @@ async function igAvatarRaw(username) {
 }
 async function igReels(reelId, onlyPk) {
   if (!process.env.IG_SESSIONID) fail('الستوريات تحتاج IG_SESSIONID من حساب إنستقرام الثانوي (في Vercel)');
-  const { json, status } = await getJSON('https://www.instagram.com/api/v1/feed/reels_media/?reel_ids=' + encodeURIComponent(reelId), { headers: igHeaders(true) });
-  if (!json) fail(`إنستقرام رفض طلب الستوريات (HTTP ${status}). ممكن الجلسة انتهت: سجّل دخول من جديد وحدّث IG_SESSIONID`);
+  // نفس طريقة yt-dlp: الستوريات من i.instagram.com مع هيدرات الموقع
+  const R = encodeURIComponent(reelId);
+  const web = { ...igHeaders(true), 'X-ASBD-ID': '198387', 'X-IG-WWW-Claim': '0', 'X-Requested-With': 'XMLHttpRequest', 'Origin': 'https://www.instagram.com' };
+  const tries = [
+    ['i', 'https://i.instagram.com/api/v1/feed/reels_media/?reel_ids=' + R, web],
+    ['i+app', 'https://i.instagram.com/api/v1/feed/reels_media/?reel_ids=' + R, { ...web, 'User-Agent': UA_IGAPP }],
+    ['www', 'https://www.instagram.com/api/v1/feed/reels_media/?reel_ids=' + R, web]
+  ];
+  let json = null; const seen = [];
+  for (const [name, url, headers] of tries) {
+    try { const r = await getJSON(url, { headers }); if (r.json && (r.json.reels || r.json.reels_media || r.json.message)) { json = r.json; break; } seen.push(name + ':' + r.status); }
+    catch (e) { seen.push(name + ':err'); }
+  }
+  if (!json) fail('إنستقرام رفض طلب الستوريات (' + seen.join(' ') + ')');
   if (json.message === 'login_required' || json.require_login) fail('جلسة إنستقرام انتهت: حدّث IG_SESSIONID');
   return parseReel(json, reelId, onlyPk);
 }
