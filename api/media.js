@@ -732,7 +732,9 @@ async function grabImage(src, meta) {
 }
 
 async function tagImage(src, tag, mode, meta) {
-  let buf = await grabImage(src, meta);
+  return tagBuffer(await grabImage(src, meta), tag, mode);
+}
+async function tagBuffer(buf, tag, mode) {
   if (!(buf[0] === 0xFF && buf[1] === 0xD8)) {
     // مو JPEG (مثل WebP أو PNG): نحوّلها JPEG بأعلى جودة عشان نقدر نكتب الوسم
     const { loadImage, createCanvas } = require('@napi-rs/canvas');
@@ -814,6 +816,17 @@ module.exports = async (req, res) => {
     // رابط الصورة الموسومة صار مسار بدون ? و & و % :  /i/<الحساب>/<base64>.jpg
     // الشكل: /i/<الحساب>/p/<كود البوست>/<رقم>.jpg  (إنستقرام، قصير)
     //    أو: /i/<الحساب>/<base64 مقسّم على أجزاء قصيرة>.jpg  (الباقي)
+    // الجوال ينزّل الصورة بنفسه ويرسلها هنا، والسيرفر يكتب فيها اسم الحساب ويرجعها
+    if (req.method === 'POST' && q.get('tagbin') === '1') {
+      const chunks = []; for await (const c of req) chunks.push(c);
+      let buf = Buffer.concat(chunks);
+      if (!buf.length && req.body) buf = Buffer.isBuffer(req.body) ? req.body : Buffer.from(req.body);
+      const acc = (q.get('a') || '').replace(/^@/, '');
+      const img = await tagBuffer(buf, acc ? '@' + acc : '', '');
+      res.statusCode = 200; res.setHeader('Content-Type', 'image/jpeg');
+      res.setHeader('Content-Disposition', 'inline; filename="' + (acc || 'photo').replace(/[^\w.@-]/g, '') + '.jpg"');
+      res.end(img); return;
+    }
     let ipath = '';
     const um = (req.url || '').split('?')[0].match(/^\/i\/(.+)$/);
     if (um) ipath = um[1]; else if (q.get('ip')) ipath = q.get('ip');
@@ -888,6 +901,9 @@ module.exports = async (req, res) => {
       if (Buffer.isBuffer(body)) body = body.toString('utf8');
       if (typeof body === 'string') { try { body = JSON.parse(body); } catch (e) { fail('الرد اللي وصل من إنستقرام مو JSON. ممكن الجلسة في الاختصار انتهت'); } }
       posted = parseReel(body, '', q.get('pk') || '');
+      // للصور: الرابط الأصلي (الجوال ينزّله) + رابط الوسم
+      { const o = 'https://' + (req.headers && req.headers.host || 'post-five-gamma.vercel.app'); const ac = encodeURIComponent((posted.account || '').replace(/^@/, ''));
+        posted.forEach(x => { if (x.type === 'photo') { x.src = x.url; x.tagurl = `${o}/api/media?tagbin=1&a=${ac}`; } else { x.src = x.url; } }); }
     }
     const raw = q.get('url') || (posted ? 'https://www.instagram.com/' + (posted.account || 'stories') + '/' : '');
     if (!raw) fail('أرسل الرابط في url=');
