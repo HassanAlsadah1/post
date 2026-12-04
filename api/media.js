@@ -410,23 +410,39 @@ function tagJpeg(buf, caption, keywords) {
   const res = Buffer.alloc(4); res.writeUInt32BE(iptc.length);
   const app13 = seg(0xED, Buffer.concat([Buffer.from('Photoshop 3.0\0', 'latin1'), Buffer.from('8BIM', 'latin1'), Buffer.from([0x04, 0x04, 0x00, 0x00]), res, iptc]));
   // EXIF ImageDescription: بعض طرق الحفظ تحتفظ بـ EXIF حتى لو مسحت XMP/IPTC
-  // EXIF: اسم الحساب يتكتب كـ «الكاميرا» (Make/Model) وكوصف، لأن تطبيق الصور يعرض الكاميرا وممكن يبحث فيها
-  const exifFor = text => {
-    const entries = [[0x010E, text], [0x010F, text], [0x0110, text]]; // ImageDescription, Make, Model
-    const vals = entries.map(([, t]) => Buffer.concat([Buffer.from(t, 'utf8'), Buffer.from([0])]));
-    const ifdLen = 2 + entries.length * 12 + 4;
-    const ifd = Buffer.alloc(ifdLen);
-    ifd.writeUInt16BE(entries.length, 0);
-    let off = 8 + ifdLen;
-    entries.forEach(([tag], k) => {
-      const p = 2 + k * 12, v = vals[k];
-      ifd.writeUInt16BE(tag, p); ifd.writeUInt16BE(2, p + 2); ifd.writeUInt32BE(v.length, p + 4);
-      if (v.length <= 4) v.copy(ifd, p + 8); else { ifd.writeUInt32BE(off, p + 8); off += v.length; }
-    });
-    ifd.writeUInt32BE(0, ifdLen - 4);
-    const data = vals.filter(v => v.length > 4);
-    return seg(0xE1, Buffer.concat([Buffer.from('Exif\0\0', 'latin1'), Buffer.from([0x4D, 0x4D, 0x00, 0x2A, 0, 0, 0, 8]), ifd, ...data]));
+  // EXIF كامل بشكل صور الكاميرا: اسم الحساب كـ Make/Model/Lens، مع Exif IFD عشان تطبيق الصور يعتبره «معلومات كاميرا»
+  const exifFor = (text, w, h) => {
+    const now = new Date(); const pad = n => String(n).padStart(2, '0');
+    const dt = `${now.getUTCFullYear()}:${pad(now.getUTCMonth() + 1)}:${pad(now.getUTCDate())} ${pad(now.getUTCHours())}:${pad(now.getUTCMinutes())}:${pad(now.getUTCSeconds())}`;
+    const A = t => Buffer.concat([Buffer.from(String(t), 'utf8'), Buffer.from([0])]);
+    // [tag, type, count, valueBuffer | number]; type 2=ASCII 3=SHORT 4=LONG 7=UNDEFINED
+    const ifd0 = [[0x010E, 2, A(text)], [0x010F, 2, A(text)], [0x0110, 2, A(text)], [0x0131, 2, A('post-card')], [0x0132, 2, A(dt)], [0x8769, 4, 0]];
+    const exif = [[0x9000, 7, Buffer.from('0232')], [0x9003, 2, A(dt)], [0x9004, 2, A(dt)], [0xA001, 3, 1], [0xA002, 4, w || 1], [0xA003, 4, h || 1], [0xA433, 2, A(text)], [0xA434, 2, A(text)]];
+    const build = (entries, base) => {
+      const head = Buffer.alloc(2 + entries.length * 12 + 4); head.writeUInt16BE(entries.length, 0);
+      let off = base + head.length; const extra = [];
+      entries.forEach(([tag, type, v], k) => {
+        const p = 2 + k * 12; head.writeUInt16BE(tag, p); head.writeUInt16BE(type, p + 2);
+        if (typeof v === 'number') { head.writeUInt32BE(1, p + 4); if (type === 3) head.writeUInt16BE(v, p + 8); else head.writeUInt32BE(v, p + 8); return; }
+        head.writeUInt32BE(v.length, p + 4);
+        if (v.length <= 4) v.copy(head, p + 8); else { head.writeUInt32BE(off, p + 8); extra.push(v); off += v.length; if (v.length % 2) { extra.push(Buffer.from([0])); off++; } }
+      });
+      return { buf: Buffer.concat([head, ...extra]), end: off };
+    };
+    // نحسب IFD0 أول عشان نعرف وين يبدأ Exif IFD
+    let first = build(ifd0, 8);
+    ifd0[5][2] = first.end; first = build(ifd0, 8);
+    const second = build(exif, first.end);
+    const tiff = Buffer.concat([Buffer.from([0x4D, 0x4D, 0x00, 0x2A, 0, 0, 0, 8]), first.buf, second.buf]);
+    return seg(0xE1, Buffer.concat([Buffer.from('Exif\0\0', 'latin1'), tiff]));
   };
+  // أبعاد الصورة من SOF
+  let W = 0, H = 0;
+  for (let j = 2; j + 9 < buf.length;) {
+    if (buf[j] !== 0xFF) break; const mk = buf[j + 1]; const L = buf.readUInt16BE(j + 2);
+    if (mk >= 0xC0 && mk <= 0xCF && ![0xC4, 0xC8, 0xCC].includes(mk)) { H = buf.readUInt16BE(j + 5); W = buf.readUInt16BE(j + 7); break; }
+    j += 2 + L;
+  }
   // نحط الوسوم بعد APP0/Exif ونشيل أي XMP/IPTC قديم
   let i = 2; const keep = [];
   while (i + 4 <= buf.length && buf[i] === 0xFF) {
@@ -436,13 +452,38 @@ function tagJpeg(buf, caption, keywords) {
     const body = buf.slice(i + 4, i + 2 + L);
     const isXmp = m === 0xE1 && body.slice(0, 28).toString('latin1') === 'http://ns.adobe.com/xap/1.0/';
     const isExif = m === 0xE1 && body.slice(0, 6).toString('latin1') === 'Exif\0\0';
-    if (!(isXmp || isExif || m === 0xED)) keep.push(buf.slice(i, i + 2 + L));
+    const isJfif = m === 0xE0 && body.slice(0, 5).toString('latin1') === 'JFIF\0';
+    if (!(isXmp || isExif || isJfif || m === 0xED)) keep.push(buf.slice(i, i + 2 + L));
     i += 2 + L;
   }
-  const extra = [exifFor(caption)];
-  return Buffer.concat([buf.slice(0, 2), ...keep, ...extra, app1, app13, buf.slice(i)]);
+  return Buffer.concat([buf.slice(0, 2), exifFor(caption, W, H), ...keep, app1, app13, buf.slice(i)]);
 }
-async function tagImage(src, tag) {
+// شريط رفيع تحت الصورة فيه @الحساب: تطبيق الصور يقرأ النص اللي داخل الصور، فتنبحث بالاسم
+let barFontReady = false;
+function ensureBarFont() {
+  if (barFontReady) return;
+  const { GlobalFonts } = require('@napi-rs/canvas');
+  const path = require('path'), fs = require('fs');
+  for (const dir of [path.join(__dirname, '..', 'fonts'), path.join(process.cwd(), 'fonts')]) {
+    const f = path.join(dir, 'Plex-Bold.ttf');
+    try { if (fs.existsSync(f)) { GlobalFonts.registerFromPath(f, 'BarFont'); barFontReady = true; return; } } catch (e) {}
+  }
+}
+async function barImage(buf, tag) {
+  const { loadImage, createCanvas } = require('@napi-rs/canvas');
+  ensureBarFont();
+  const im = await loadImage(buf);
+  const W = im.width, bar = Math.max(44, Math.round(W * 0.045));
+  const cv = createCanvas(W, im.height + bar), ctx = cv.getContext('2d');
+  ctx.drawImage(im, 0, 0);
+  ctx.fillStyle = '#111'; ctx.fillRect(0, im.height, W, bar);
+  ctx.fillStyle = '#e8e8e8'; ctx.textBaseline = 'middle'; ctx.textAlign = 'left';
+  ctx.font = `700 ${Math.round(bar * 0.5)}px BarFont, "IBM Plex Sans Arabic", sans-serif`;
+  ctx.fillText(tag, Math.round(bar * 0.4), im.height + bar / 2);
+  return cv.encode('jpeg', 95);
+}
+
+async function tagImage(src, tag, mode) {
   const r = await fetch(src, { headers: { 'User-Agent': UA_WEB }, signal: AbortSignal.timeout(20000) });
   if (!r.ok) fail('ما قدرت أجيب الصورة (HTTP ' + r.status + ')');
   let buf = Buffer.from(await r.arrayBuffer());
@@ -453,6 +494,7 @@ async function tagImage(src, tag) {
     const cv = createCanvas(im.width, im.height); cv.getContext('2d').drawImage(im, 0, 0);
     buf = await cv.encode('jpeg', 97);
   }
+  if (mode === 'bar') buf = await barImage(buf, tag);
   const words = [tag, tag.replace(/^@/, '')].filter((v, i, a) => v && a.indexOf(v) === i);
   return tagJpeg(buf, tag, words) || buf;
 }
@@ -524,7 +566,7 @@ module.exports = async (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   try {
     if (q.get('tagimg') === '1') {
-      const img = await tagImage(q.get('src') || '', q.get('tag') || '');
+      const img = await tagImage(q.get('src') || '', q.get('tag') || '', q.get('mode') || '');
       res.statusCode = 200;
       res.setHeader('Content-Type', 'image/jpeg');
       res.setHeader('Content-Disposition', 'inline; filename="' + (q.get('tag') || 'photo').replace(/[^\w.@-]/g, '') + '.jpg"');
@@ -586,10 +628,11 @@ module.exports = async (req, res) => {
     a = Math.max(1, Math.min(a, total)); b = Math.max(a, Math.min(b, total));
     items = items.slice(a - 1, b).map(({ sel: _s, ...x }) => x);
     // tag=1: الصور تمر على سيرفرك عشان ينكتب فيها @الحساب، فتنبحث في تطبيق الصور
-    if (q.get('tag') === '1' && account) {
+    if ((q.get('tag') === '1' || q.get('tag') === 'bar') && account) {
       const origin = 'https://' + (req.headers && req.headers.host || 'post-five-gamma.vercel.app');
       const t = '@' + account.replace(/^@/, '');
-      items = items.map(x => x.type === 'photo' ? { ...x, url: `${origin}/api/media?tagimg=1&tag=${encodeURIComponent(t)}&src=${encodeURIComponent(x.url)}` } : x);
+      const md = q.get('tag') === 'bar' ? '&mode=bar' : '';
+      items = items.map(x => x.type === 'photo' ? { ...x, url: `${origin}/api/media?tagimg=1${md}&tag=${encodeURIComponent(t)}&src=${encodeURIComponent(x.url)}` } : x);
     }
     // pick=رقم بوست,رقم بوست… (من قائمة posts) يحمّل البوستات المختارة بس
     if (q.get('pick')) {
