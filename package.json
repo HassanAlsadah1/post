@@ -6,6 +6,7 @@
     "vercel-build": "node scripts/fetch-fonts.js"
   },
   "dependencies": {
-    "@napi-rs/canvas": "0.1.100"
+    "@napi-rs/canvas": "0.1.100",
+    "xbogus": "^1.0.2"
   }
 }
