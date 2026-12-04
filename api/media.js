@@ -200,7 +200,10 @@ async function igReels(reelId, onlyPk) {
 // يحوّل رد إنستقرام (reels_media) لقائمة ملفات. يُستخدم كمان لما الجوال نفسه يجيب الرد ويرسله
 function parseReel(json, reelId, onlyPk) {
   if (!json || json.message === 'login_required' || json.require_login) fail('جلسة إنستقرام في الاختصار انتهت: سجّل دخول من جديد وحدّث القيمة');
-  const reel = (json.reels && (json.reels[reelId] || Object.values(json.reels)[0])) || (json.reels_media && json.reels_media[0]);
+  let reel = (json.reels && (json.reels[reelId] || Object.values(json.reels)[0])) || (json.reels_media && json.reels_media[0]);
+  // أشكال ثانية: feed/user/ID/story (reel) أو media/ID/info (items)
+  if (!reel && json.reel) reel = json.reel;
+  if (!reel && Array.isArray(json.items) && json.items.length) reel = { items: json.items, user: json.items[0].user };
   let items = (reel && reel.items) || [];
   if (!items.length) fail('ما فيه ستوريات حالياً عند هذا الحساب');
   const out = items.map(it => {
