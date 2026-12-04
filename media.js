@@ -1,0 +1,508 @@
+// GET /api/media?url=<أي رابط>&mode=auto|avatar&only=video|photo
+//   &kind=stories|highlights|hllist|highlight(&hid=)|posts|avatar   (لرابط حساب إنستقرام)  &max=عدد البوستات (افتراضي 50، أقصى 500)
+//   &kind=posts (لرابط حساب تيك توك)   &redirect=1 يحوّل مباشرة للملف
+//   &info=1                     يرجّع العدد ورقم الستوري المحددة بس
+//   كل عنصر فيه thumb (صورة مصغرة) و post (رقم البوست). info=1 يرجّع posts: غلاف لكل بوست، و &pick=… يحمّل المختار
+//   &sel=one|all|toend|next|range  (&n=عدد بعد المحددة) (&from=&to= للمخصص)
+// يرجّع JSON: { items: [{ url, type: "video"|"photo", name }], source, error? }
+//
+// auto:
+//   - رابط بوست/فيديو (X، إنستقرام، تيك توك، يوتيوب، سناب سبوتلايت…) ← cobalt بأعلى جودة
+//   - ستوري إنستقرام / هايلايت / حساب إنستقرام ← كل الستوريات (يحتاج IG_SESSIONID)
+//   - حساب سناب ← الستوريات العامة (وإذا ما فيه، صورة البروفايل)
+//   - حساب X / تيك توك ← صورة البروفايل
+// avatar: صورة البروفايل بأعلى دقة لأي رابط حساب أو بوست
+//
+// إعدادات Vercel:
+//   COBALT_URL      اختياري: رابط نسخة cobalt لباقي المنصات (يوتيوب، فيسبوك…)
+//   COBALT_API_KEY  اختياري، إذا حميت cobalt بمفتاح
+//   IG_SESSIONID    رمز الجلسة من حساب إنستقرام الثانوي (للستوريات)
+
+const IG_APP_ID = '936619743392459';
+const UA_WEB = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+const UA_IPHONE = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1';
+
+class UserError extends Error {}
+const fail = msg => { throw new UserError(msg); };
+
+async function getJSON(url, opts = {}) {
+  const r = await fetch(url, { ...opts, signal: AbortSignal.timeout(20000) });
+  const t = await r.text();
+  let j = null; try { j = JSON.parse(t); } catch (e) {}
+  return { ok: r.ok, status: r.status, json: j, text: t };
+}
+async function getHTML(url, ua = UA_WEB, extra = {}) {
+  const r = await fetch(url, { headers: { 'User-Agent': ua, 'Accept-Language': 'en-US,en;q=0.9', ...extra }, signal: AbortSignal.timeout(20000) });
+  return { ok: r.ok, status: r.status, text: await r.text() };
+}
+const tag = (arr, account) => { arr.account = account || arr.account || ''; return arr; };
+const small = arr => (arr || []).slice().sort((a, b) => (a.width || 0) - (b.width || 0)).find(x => (x.width || 0) >= 240) || (arr || [])[0];
+const best = arr => (arr || []).slice().sort((a, b) => (b.width || 0) * (b.height || 0) - (a.width || 0) * (a.height || 0))[0];
+
+// ---------- cobalt: البوستات والفيديوهات من كل المنصات ----------
+async function viaCobalt(link) {
+  const base = process.env.COBALT_URL;
+  if (!base) fail('COBALT_URL غير مضبوط في Vercel');
+  const headers = { 'Accept': 'application/json', 'Content-Type': 'application/json' };
+  if (process.env.COBALT_API_KEY) headers.Authorization = 'Api-Key ' + process.env.COBALT_API_KEY;
+  const { json, status, text } = await getJSON(base, {
+    method: 'POST', headers,
+    body: JSON.stringify({ url: link, videoQuality: 'max', audioFormat: 'best', downloadMode: 'auto', filenameStyle: 'basic' })
+  });
+  if (!json) fail(`cobalt ما رد (HTTP ${status}). ممكن نايم، جرّب بعد دقيقة. ${text.slice(0, 120)}`);
+  if (json.status === 'error') fail('cobalt: ' + ((json.error && json.error.code) || 'خطأ'));
+  if (json.status === 'tunnel' || json.status === 'redirect') {
+    const f = json.filename || '';
+    return [{ url: json.url, type: /\.(jpe?g|png|webp|gif)$/i.test(f) ? 'photo' : 'video', name: f }];
+  }
+  if (json.status === 'picker') {
+    return (json.picker || []).map(p => ({ url: p.url, type: p.type === 'photo' ? 'photo' : 'video' }));
+  }
+  fail('cobalt رجّع رد غير متوقع: ' + json.status);
+}
+
+// ---------- إنستقرام ----------
+function igHeaders(withSession) {
+  const h = { 'User-Agent': UA_WEB, 'x-ig-app-id': IG_APP_ID, 'Accept': '*/*', 'Accept-Language': 'en-US,en;q=0.9', 'Referer': 'https://www.instagram.com/' };
+  const sid = process.env.IG_SESSIONID;
+  if (withSession && sid) h.Cookie = 'sessionid=' + decodeURIComponent(sid).replace(/^sessionid=/, '');
+  return h;
+}
+async function igUser(username) {
+  for (const withSession of [true, false]) {
+    if (withSession && !process.env.IG_SESSIONID) continue;
+    const { json, status } = await getJSON('https://www.instagram.com/api/v1/users/web_profile_info/?username=' + encodeURIComponent(username), { headers: igHeaders(withSession) });
+    const u = json && json.data && json.data.user;
+    if (u) return u;
+    if (status === 404) fail('حساب إنستقرام غير موجود: ' + username);
+  }
+  fail('إنستقرام رفض يعطي بيانات الحساب (ممكن حجب مؤقت أو الجلسة انتهت)');
+}
+async function igAvatar(username) { return tag(await igAvatarRaw(username), username); }
+async function igAvatarRaw(username) {
+  const u = await igUser(username);
+  let url = u.profile_pic_url_hd || u.profile_pic_url;
+  if (process.env.IG_SESSIONID && u.id) {
+    // بالجلسة نقدر نجيب النسخة الأعلى دقة
+    const { json } = await getJSON(`https://i.instagram.com/api/v1/users/${u.id}/info/`, { headers: igHeaders(true) });
+    const hd = json && json.user && (json.user.hd_profile_pic_url_info || best(json.user.hd_profile_pic_versions));
+    if (hd && hd.url) url = hd.url;
+  }
+  if (!url) fail('ما لقيت صورة البروفايل');
+  return [{ url, type: 'photo', name: username + '_profile.jpg' }];
+}
+async function igReels(reelId, onlyPk) {
+  if (!process.env.IG_SESSIONID) fail('الستوريات تحتاج IG_SESSIONID من حساب إنستقرام الثانوي (في Vercel)');
+  const { json, status } = await getJSON('https://www.instagram.com/api/v1/feed/reels_media/?reel_ids=' + encodeURIComponent(reelId), { headers: igHeaders(true) });
+  if (!json) fail(`إنستقرام رفض طلب الستوريات (HTTP ${status}). ممكن الجلسة انتهت: سجّل دخول من جديد وحدّث IG_SESSIONID`);
+  if (json.message === 'login_required' || json.require_login) fail('جلسة إنستقرام انتهت: حدّث IG_SESSIONID');
+  const reel = (json.reels && (json.reels[reelId] || Object.values(json.reels)[0])) || (json.reels_media && json.reels_media[0]);
+  let items = (reel && reel.items) || [];
+  if (!items.length) fail('ما فيه ستوريات حالياً عند هذا الحساب');
+  const out = items.map(it => {
+    const isVid = it.media_type === 2 && it.video_versions && it.video_versions.length;
+    const m = isVid ? best(it.video_versions) : best(it.image_versions2 && it.image_versions2.candidates);
+    const th = small(it.image_versions2 && it.image_versions2.candidates);
+    return { url: m && m.url, type: isVid ? 'video' : 'photo', name: `${it.pk}.${isVid ? 'mp4' : 'jpg'}`, id: 'ig' + it.pk, thumb: th && th.url,
+      sel: !!onlyPk && (String(it.pk) === String(onlyPk) || String(it.id || '').startsWith(String(onlyPk))) };
+  }).filter(x => x.url);
+  if (onlyPk && !out.some(x => x.sel)) fail('الستوري المحددة انتهت أو انحذفت');
+  return tag(out, reel && reel.user && reel.user.username);
+}
+// قائمة الهايلايتس (العناوين) عشان تختار وحدة مثل ما تسوي داخل الحساب
+async function igHighlightList(username) {
+  if (!process.env.IG_SESSIONID) fail('الهايلايتس تحتاج IG_SESSIONID في Vercel');
+  const u = await igUser(username);
+  const { json } = await getJSON(`https://www.instagram.com/api/v1/highlights/${u.id}/highlights_tray/`, { headers: igHeaders(true) });
+  const tray = (json && json.tray) || [];
+  if (!tray.length) fail('ما عند الحساب هايلايتس');
+  return tray.map(t => ({ id: String(t.id).replace(/^highlight:/, ''), title: t.title || 'بدون عنوان', count: t.media_count || 0 }));
+}
+
+// كل الهايلايتس (الستوريات المثبتة) للحساب
+async function igHighlights(username) {
+  if (!process.env.IG_SESSIONID) fail('الهايلايتس تحتاج IG_SESSIONID في Vercel');
+  const u = await igUser(username);
+  const { json } = await getJSON(`https://www.instagram.com/api/v1/highlights/${u.id}/highlights_tray/`, { headers: igHeaders(true) });
+  const ids = ((json && json.tray) || []).map(t => String(t.id)).filter(Boolean);
+  if (!ids.length) fail('ما عند الحساب هايلايتس');
+  const out = [];
+  for (let i = 0; i < ids.length; i += 10) {
+    const qs = ids.slice(i, i + 10).map(id => 'reel_ids=' + encodeURIComponent(id.startsWith('highlight:') ? id : 'highlight:' + id)).join('&');
+    const { json: r } = await getJSON('https://www.instagram.com/api/v1/feed/reels_media/?' + qs, { headers: igHeaders(true) });
+    const reels = (r && r.reels) || {};
+    for (const id of ids.slice(i, i + 10)) {
+      const reel = reels[id.startsWith('highlight:') ? id : 'highlight:' + id];
+      for (const it of (reel && reel.items) || []) {
+        const vid = it.media_type === 2 && it.video_versions && it.video_versions.length;
+        const m = vid ? best(it.video_versions) : best(it.image_versions2 && it.image_versions2.candidates);
+        const th = small(it.image_versions2 && it.image_versions2.candidates);
+        if (m && m.url) out.push({ url: m.url, type: vid ? 'video' : 'photo', name: `ig_${username}_hl_${out.length + 1}.${vid ? 'mp4' : 'jpg'}`, id: 'ig' + it.pk, thumb: th && th.url });
+      }
+    }
+  }
+  if (!out.length) fail('ما قدرت أجيب محتوى الهايلايتس');
+  return tag(out, username);
+}
+
+// كل بوستات الحساب (من الأحدث)، بحد أقصى max بوست
+async function igAllPosts(username, max) {
+  if (!process.env.IG_SESSIONID) fail('تحميل كل البوستات يحتاج IG_SESSIONID في Vercel');
+  const u = await igUser(username);
+  const out = []; let maxId = ''; let posts = 0;
+  for (let page = 0; page < 40 && posts < max; page++) {
+    const { json } = await getJSON(`https://www.instagram.com/api/v1/feed/user/${u.id}/?count=33${maxId ? '&max_id=' + encodeURIComponent(maxId) : ''}`, { headers: igHeaders(true) });
+    const items = (json && json.items) || [];
+    if (!items.length) break;
+    for (const it of items) {
+      if (posts >= max) break;
+      posts++;
+      for (const m of igItemMedia(it, `ig_${username}_${posts}`)) out.push(m);
+    }
+    if (!json.more_available || !json.next_max_id) break;
+    maxId = json.next_max_id;
+  }
+  if (!out.length) fail('ما قدرت أجيب بوستات الحساب (ممكن خاص)');
+  return tag(out, username);
+}
+
+async function igStories(username, storyPk) {
+  const u = await igUser(username);
+  return igReels(String(u.id), storyPk);
+}
+
+// ---------- سناب شات ----------
+function nextData(html) {
+  const m = html.match(/<script id="__NEXT_DATA__"[^>]*>([\s\S]*?)<\/script>/);
+  try { return m ? JSON.parse(m[1]) : null; } catch (e) { return null; }
+}
+async function snapPage(username) {
+  for (const u of [`https://www.snapchat.com/@${username}`, `https://www.snapchat.com/add/${username}`, `https://story.snapchat.com/@${username}`]) {
+    try {
+      const { text } = await getHTML(u, UA_IPHONE);
+      const d = nextData(text);
+      if (d && d.props && d.props.pageProps) return d.props.pageProps;
+    } catch (e) {}
+  }
+  fail('ما قدرت أفتح حساب سناب: ' + username);
+}
+function snapAvatarFrom(pp) {
+  const info = (pp.userProfile && (pp.userProfile.publicProfileInfo || pp.userProfile.userInfo)) || {};
+  const url = info.profilePictureUrl || info.squareHeroImageUrl || (info.bitmoji3d && info.bitmoji3d.avatarImage && info.bitmoji3d.avatarImage.url);
+  return url ? [{ url, type: 'photo', name: 'snap_profile.jpg' }] : [];
+}
+async function snapStories(username, avatarFallback = true, link = '') {
+  const pp = await snapPage(username);
+  // الستوري الحالية + كل الهايلايتس (الستوريات المحفوظة) + السبوتلايت المثبت
+  const lists = [];
+  if (pp.story && pp.story.snapList) lists.push(['story', pp.story.snapList]);
+  for (const h of pp.curatedHighlights || []) if (h && h.snapList) lists.push(['highlight', h.snapList]);
+  for (const h of pp.spotlightHighlights || []) if (h && h.snapList) lists.push(['spotlight', h.snapList]);
+  const seen = new Set(), items = [];
+  for (const [kind, list] of lists) {
+    for (const sn of list) {
+      const url = sn.snapUrls && (sn.snapUrls.mediaUrl || (sn.snapUrls.mediaPreviewUrl && sn.snapUrls.mediaPreviewUrl.value));
+      if (!url || seen.has(url)) continue;
+      seen.add(url);
+      const vid = sn.snapMediaType === 1 || /\.mp4/.test(url);
+      const sid = (sn.snapId && (sn.snapId.value || sn.snapId)) || '';
+      items.push({ url, type: vid ? 'video' : 'photo', name: `snap_${username}_${kind}_${items.length + 1}.${vid ? 'mp4' : 'jpg'}`,
+        id: 'sn' + (typeof sid === 'string' && sid ? sid : url.split('?')[0].slice(-40)),
+        thumb: (sn.snapUrls && sn.snapUrls.mediaPreviewUrl && sn.snapUrls.mediaPreviewUrl.value) || (sn.thumbnailUrl && sn.thumbnailUrl.value) || (vid ? '' : url),
+        sel: !!(sid && typeof sid === 'string' && link && link.includes(sid)) });
+    }
+  }
+  if (items.length) return tag(items, username);
+  if (avatarFallback) { const a = snapAvatarFrom(pp); if (a.length) return tag(a, username); }
+  fail('ما فيه ستوريات عامة حالياً عند حساب السناب هذا (أو الحساب مو عام)');
+}
+async function snapSpotlight(link) {
+  const { text } = await getHTML(link, UA_IPHONE);
+  const vids = [...new Set([...text.matchAll(/"(?:mediaUrl|contentUrl)":"(https:[^"]+?\.mp4[^"]*)"/g)].map(m => m[1].replace(/\\u0026/g, '&')))];
+  if (!vids.length) fail('ما قدرت أجيب مقطع السبوتلايت');
+  return [{ url: vids[0], type: 'video', name: 'snap_spotlight.mp4' }];
+}
+async function snapAvatar(username) { return tag(await snapAvatarRaw(username), username); }
+async function snapAvatarRaw(username) {
+  const a = snapAvatarFrom(await snapPage(username));
+  if (!a.length) fail('ما لقيت صورة بروفايل السناب');
+  return a;
+}
+
+// ---------- X ----------
+async function xAvatar(username) { return tag(await xAvatarRaw(username), username); }
+async function xAvatarRaw(username) {
+  const { json } = await getJSON('https://api.fxtwitter.com/' + encodeURIComponent(username), { headers: { 'User-Agent': 'post-card/1.0' } });
+  const u = json && json.user;
+  if (!u) fail('ما لقيت حساب X: ' + username);
+  const items = [{ url: (u.avatar_url || '').replace(/_(normal|bigger|mini|200x200|400x400)\./, '.'), type: 'photo', name: username + '_profile.jpg' }];
+  if (u.banner_url) items.push({ url: u.banner_url.replace(/\/\d+x\d+$/, '') + '/1500x500', type: 'photo', name: username + '_banner.jpg' });
+  return items;
+}
+
+// ---------- تيك توك ----------
+async function ttAvatar(username) { return tag(await ttAvatarRaw(username), username); }
+async function ttAvatarRaw(username) {
+  try {
+    const { text } = await getHTML('https://www.tiktok.com/@' + username, UA_WEB);
+    const m = text.match(/<script id="__UNIVERSAL_DATA_FOR_REHYDRATION__"[^>]*>([\s\S]*?)<\/script>/);
+    const d = m && JSON.parse(m[1]);
+    const user = d && d.__DEFAULT_SCOPE__ && d.__DEFAULT_SCOPE__['webapp.user-detail'] && d.__DEFAULT_SCOPE__['webapp.user-detail'].userInfo.user;
+    if (user && user.avatarLarger) return [{ url: user.avatarLarger, type: 'photo', name: username + '_profile.jpg' }];
+  } catch (e) {}
+  const { json } = await getJSON('https://www.tikwm.com/api/user/info?unique_id=' + encodeURIComponent(username));
+  const u = json && json.data && json.data.user;
+  if (u && u.avatarLarger) return [{ url: u.avatarLarger, type: 'photo', name: username + '_profile.jpg' }];
+  fail('ما لقيت صورة بروفايل تيك توك');
+}
+
+// ---------- تحميل مباشر بدون cobalt ----------
+// X: الصور بالدقة الأصلية، والفيديو بأعلى معدل بت
+async function xPost(id) {
+  const { json } = await getJSON('https://api.fxtwitter.com/i/status/' + id, { headers: { 'User-Agent': 'post-card/1.0' } });
+  const t = json && json.tweet;
+  if (!t) fail('ما قدرت أجيب التغريدة (ممكن محذوفة أو الحساب خاص)');
+  const md = t.media || {};
+  const all = md.all && md.all.length ? md.all : [...(md.photos || []), ...(md.videos || [])];
+  if (!all.length) fail('التغريدة ما فيها صور ولا فيديو');
+  // الصور: نجرّب النسخة الأصلية ونسخة 4096 ونختار الأكبر فعلياً (بدون تكبير صناعي)
+  const size = async u => {
+    try { const r = await fetch(u, { method: 'HEAD', signal: AbortSignal.timeout(8000) }); return r.ok ? +(r.headers.get('content-length') || 0) : 0; }
+    catch (e) { return 0; }
+  };
+  const bestPhoto = async raw => {
+    const u = new URL(raw);
+    const ext = (u.pathname.match(/\.(jpe?g|png|webp)$/i) || [])[1] || u.searchParams.get('format') || 'jpg';
+    const base = u.origin + u.pathname.replace(/\.(jpe?g|png|webp)$/i, '');
+    const cands = [`${base}?format=${ext}&name=orig`, `${base}?format=${ext}&name=4096x4096`, `${base}.${ext}?name=orig`];
+    const sizes = await Promise.all(cands.map(size));
+    let bi = 0; sizes.forEach((v, i) => { if (v > sizes[bi]) bi = i; });
+    return sizes[bi] ? cands[bi] : `${base}?format=${ext}&name=orig`;
+  };
+  return Promise.all(all.map(async (m, i) => {
+    if (m.type === 'photo') {
+      return { url: await bestPhoto(m.url), type: 'photo', name: `x_${id}_${i + 1}.jpg`, id: `x${id}_${i}`, thumb: m.url.split('?')[0] + '?name=small' };
+    }
+    const mp4 = (m.variants || m.formats || []).filter(v => /mp4/.test(v.content_type || v.container || v.url || ''));
+    const top = mp4.sort((a, b) => (b.bitrate || 0) - (a.bitrate || 0))[0];
+    return { url: (top && top.url) || m.url, type: 'video', name: `x_${id}_${i + 1}.mp4`, id: `x${id}_${i}`, thumb: m.thumbnail_url };
+  })).then(r => tag(r, t.author && t.author.screen_name));
+}
+
+// إنستقرام: بالجلسة نجيب الملفات الأصلية مباشرة، وبدونها من صفحة العرض
+function igShortcodeToId(code) {
+  const A = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+  let id = 0n;
+  for (const ch of code.slice(0, 11)) id = id * 64n + BigInt(A.indexOf(ch));
+  return id.toString();
+}
+function igItemMedia(it, base) {
+  const out = [];
+  const nodes = it.carousel_media && it.carousel_media.length ? it.carousel_media : [it];
+  nodes.forEach((n, i) => {
+    const vid = n.video_versions && n.video_versions.length;
+    const m = vid ? best(n.video_versions) : best(n.image_versions2 && n.image_versions2.candidates);
+    const th = small(n.image_versions2 && n.image_versions2.candidates);
+    if (m && m.url) out.push({ url: m.url, type: vid ? 'video' : 'photo', name: `${base}_${i + 1}.${vid ? 'mp4' : 'jpg'}`, id: 'ig' + (n.pk || it.pk) + '_' + i, thumb: th && th.url, post: 'ig' + it.pk });
+  });
+  return out;
+}
+async function igPost(code, imgIndex) {
+  const mark = arr => { if (imgIndex && arr[imgIndex - 1]) arr[imgIndex - 1].sel = true; return arr; };
+  if (process.env.IG_SESSIONID) {
+    const { json } = await getJSON(`https://www.instagram.com/api/v1/media/${igShortcodeToId(code)}/info/`, { headers: igHeaders(true) });
+    const it = json && json.items && json.items[0];
+    if (it) { const r = igItemMedia(it, 'ig_' + code); if (r.length) return tag(mark(r), it.user && it.user.username); }
+  }
+  // بدون جلسة: البيانات المخفية في صفحة العرض
+  const { text } = await getHTML(`https://www.instagram.com/p/${code}/embed/captioned/`, UA_IPHONE);
+  const u = /"(display_url|video_url)"/.test(text) ? text : text.replace(/\\(["\\/])/g, '$1');
+  const V = '((?:[^"\\\\]|\\\\.)*)';
+  const js = v => { try { return JSON.parse('"' + v + '"'); } catch (e) { return v; } };
+  const vids = [...u.matchAll(new RegExp('"video_url":"' + V + '"', 'g'))].map(m => js(m[1]));
+  const pics = [...u.matchAll(new RegExp('"display_url":"' + V + '"', 'g'))].map(m => js(m[1]));
+  const items = [];
+  [...new Set(vids)].forEach((x, i) => items.push({ url: x, type: 'video', name: `ig_${code}_v${i + 1}.mp4` }));
+  if (!items.length) [...new Set(pics)].forEach((x, i) => items.push({ url: x, type: 'photo', name: `ig_${code}_${i + 1}.jpg` }));
+  items.forEach((x, i) => { x.id = 'ig' + code + '_' + i; });
+  const ow = u.match(/"owner":\{[^{}]*?"username":"([^"]+)"/);
+  if (items.length) return tag(mark(items), ow && ow[1]);
+  if (process.env.COBALT_URL) return viaCobalt('https://www.instagram.com/p/' + code + '/');
+  fail('إنستقرام ما أعطى البوست. أضف IG_SESSIONID في Vercel عشان يصير ثابت');
+}
+
+// تيك توك: بدون علامة مائية وبأعلى جودة عن طريق tikwm
+async function ttPost(link) {
+  const { json } = await getJSON('https://www.tikwm.com/api/?hd=1&url=' + encodeURIComponent(link), { headers: { 'User-Agent': UA_WEB } });
+  const d = json && json.data;
+  if (!d) fail('تيك توك: ' + ((json && json.msg) || 'ما قدرت أجيب الفيديو'));
+  const fix = u => u && (u.startsWith('http') ? u : 'https://www.tikwm.com' + u);
+  const acc = d.author && (d.author.unique_id || d.author.uniqueId);
+  if (d.images && d.images.length) return tag(d.images.map((x, i) => ({ url: fix(x), type: 'photo', name: `tt_${d.id}_${i + 1}.jpg`, id: `tt${d.id}_${i}`, thumb: fix(x) })), acc);
+  const v = fix(d.hdplay || d.play);
+  if (!v) fail('تيك توك ما أعطى رابط الفيديو');
+  return tag([{ url: v, type: 'video', name: `tt_${d.id}.mp4`, id: 'tt' + d.id, thumb: fix(d.cover || d.origin_cover) }], acc);
+}
+
+// تيك توك: كل فيديوهات الحساب. الفيديو بأعلى جودة ينجاب وقت التحميل عن طريق رابط تحويل من سيرفرك
+async function ttAllPosts(username, max, origin) {
+  const out = []; let cursor = 0; let posts = 0;
+  for (let page = 0; page < 20 && posts < max; page++) {
+    const { json } = await getJSON(`https://www.tikwm.com/api/user/posts?unique_id=${encodeURIComponent(username)}&count=35&cursor=${cursor}`, { headers: { 'User-Agent': UA_WEB } });
+    const d = json && json.data;
+    const vids = (d && d.videos) || [];
+    if (!vids.length) break;
+    for (const v of vids) {
+      if (posts >= max) break;
+      posts++;
+      const id = v.video_id || v.id;
+      const fix = u => u && (u.startsWith('http') ? u : 'https://www.tikwm.com' + u);
+      if (v.images && v.images.length) {
+        v.images.forEach((x, i) => out.push({ url: fix(x), type: 'photo', name: `tt_${id}_${i + 1}.jpg`, id: `tt${id}_${i}`, thumb: fix(x), post: 'tt' + id }));
+      } else {
+        const page = `https://www.tiktok.com/@${username}/video/${id}`;
+        out.push({ url: `${origin}/api/media?redirect=1&url=${encodeURIComponent(page)}`, type: 'video', name: `tt_${id}.mp4`, id: 'tt' + id, thumb: fix(v.cover || v.origin_cover), post: 'tt' + id });
+      }
+    }
+    if (!d.hasMore) break;
+    cursor = d.cursor;
+    await new Promise(r => setTimeout(r, 1100)); // tikwm يسمح بطلب كل ثانية تقريباً
+  }
+  if (!out.length) fail('ما قدرت أجيب فيديوهات الحساب (ممكن خاص أو تيك توك حجب مؤقتاً)');
+  return tag(out, username);
+}
+
+// ---------- التوجيه ----------
+async function expand(link) {
+  // الروابط المختصرة (snapchat.com/t/… و vm.tiktok.com) نفتحها عشان نعرف الرابط الحقيقي
+  if (!/snapchat\.com\/t\/|vm\.tiktok\.com|vt\.tiktok\.com|instagram\.com\/share\//.test(link)) return link;
+  try { const r = await fetch(link, { redirect: 'follow', headers: { 'User-Agent': UA_IPHONE }, signal: AbortSignal.timeout(10000) }); return r.url || link; }
+  catch (e) { return link; }
+}
+
+async function resolve(raw, mode, opt = {}) {
+  const link = await expand((raw.match(/https?:\/\/\S+/) || [raw.trim()])[0]);
+  let u; try { u = new URL(link.startsWith('http') ? link : 'https://' + link); } catch (e) { fail('الرابط غير صحيح'); }
+  const host = u.hostname.replace(/^(www|m|mobile|vm|vt)\./, '');
+  const parts = u.pathname.split('/').filter(Boolean);
+  const avatar = mode === 'avatar';
+
+  if (/instagram\.com$/.test(host)) {
+    if (parts[0] === 'stories' && parts[1] === 'highlights' && parts[2]) {
+      if (avatar) fail('أرسل رابط الحساب لصورة البروفايل');
+      const smi = (u.searchParams.get('story_media_id') || '').split('_')[0];
+      return igReels('highlight:' + parts[2], smi || undefined);
+    }
+    if (parts[0] === 'stories' && parts[1]) return avatar ? igAvatar(parts[1]) : igStories(parts[1], parts[2]);
+    if (['p', 'reel', 'reels', 'tv'].includes(parts[0]) || ['p', 'reel', 'reels', 'tv'].includes(parts[1])) {
+      if (avatar) fail('لصورة البروفايل أرسل رابط الحساب نفسه');
+      return igPost(['p', 'reel', 'reels', 'tv'].includes(parts[0]) ? parts[1] : parts[2], parseInt(u.searchParams.get('img_index'), 10) || 0);
+    }
+    if (parts[0]) {
+      if (avatar || opt.kind === 'avatar') return igAvatar(parts[0]);
+      if (opt.kind === 'highlights') return igHighlights(parts[0]);
+      if (opt.kind === 'highlight' && opt.hid) return igReels('highlight:' + String(opt.hid).replace(/^highlight:/, ''));
+      if (opt.kind === 'posts') return igAllPosts(parts[0], opt.max);
+      return igStories(parts[0]);
+    }
+  }
+  if (/snapchat\.com$/.test(host)) {
+    const user = parts[0] === 'add' ? parts[1] : (parts[0] || '').replace(/^@/, '');
+    if (parts[0] === 'spotlight' || parts[0] === 't' || parts[0] === 'p') {
+      if (process.env.COBALT_URL) return viaCobalt(link);
+      return snapSpotlight(link);
+    }
+    if (user) return avatar ? snapAvatar(user) : snapStories(user, true, link);
+  }
+  if (/(^|\.)(x|twitter|fxtwitter|vxtwitter|fixupx)\.com$/.test(host)) {
+    if (parts[1] === 'status' && !avatar) return xPost(parts[2]);
+    if (parts[0]) return xAvatar(parts[0]);
+  }
+  if (/tiktok\.com$/.test(host)) {
+    const user = (parts[0] || '').startsWith('@') ? parts[0].slice(1) : null;
+    if (avatar && user) return ttAvatar(user);
+    if (user && parts.length === 1) {
+      if (opt.kind === 'posts') return ttAllPosts(user, opt.max, opt.origin);
+      if (opt.kind === 'stories') fail('ستوريات تيك توك ما تنفع بدون تسجيل دخول حالياً');
+      return ttAvatar(user);
+    }
+    return ttPost(link);
+  }
+  if (avatar) fail('صورة البروفايل متاحة لـ X وإنستقرام وسناب وتيك توك');
+  if (process.env.COBALT_URL) return viaCobalt(link);
+  fail('هالمنصة تحتاج cobalt (غير مفعّل حالياً). المدعوم الحين: X، إنستقرام، تيك توك، سناب');
+}
+
+module.exports = async (req, res) => {
+  const q = new URL(req.url, 'http://localhost').searchParams;
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    const raw = q.get('url') || '';
+    if (!raw) fail('أرسل الرابط في url=');
+    if (q.get('kind') === 'hllist') {
+      const m = raw.match(/instagram\.com\/([^/?#]+)/);
+      if (!m) fail('أرسل رابط حساب إنستقرام');
+      const list = await igHighlightList(m[1]);
+      res.statusCode = 200;
+      res.end(JSON.stringify({ ok: true, count: list.length, highlights: list, titles: list.map(h => `${h.title} (${h.count})`) }));
+      return;
+    }
+    const maxPosts = Math.min(500, Math.max(1, parseInt(q.get('max'), 10) || 50));
+    let items = await resolve(raw, q.get('mode') === 'avatar' ? 'avatar' : 'auto', { kind: q.get('kind') || '', max: maxPosts, hid: q.get('hid') || '', origin: 'https://' + (req.headers && req.headers.host || 'post-five-gamma.vercel.app') });
+    if (q.get('redirect') === '1') {
+      if (!items || !items.length) fail('ما لقيت الملف');
+      res.statusCode = 302; res.setHeader('Location', items[0].url); res.end(''); return;
+    }
+    const account = (items && items.account) || '';
+    const platform = /instagram/.test(raw) ? 'إنستقرام' : /snapchat/.test(raw) ? 'سناب' : /tiktok/.test(raw) ? 'تيك توك' : /(x|twitter)\.com/.test(raw) ? 'X' : 'أخرى';
+    const album = account ? `${account} – ${platform}` : platform;
+    if (!items || !items.length) fail('ما لقيت شي للتحميل');
+    // only=video يجيب المقاطع بس، only=photo الصور بس
+    const only = q.get('only');
+    if (only === 'video' || only === 'photo') {
+      const f = items.filter(x => x.type === only);
+      if (!f.length) fail(only === 'video' ? 'ما فيه مقاطع، كله صور' : 'ما فيه صور، كله مقاطع');
+      items = f;
+    }
+    items = items.map((x, i) => ({ ...x, index: i + 1 }));
+    const total = items.length;
+    // للبوستات: قائمة بوست واحد لكل غلاف عشان تختار البوستات من الصور المصغرة
+    const posts = [];
+    for (const x of items) if (x.post && !posts.find(p => p.post === x.post)) posts.push({ post: x.post, thumb: x.thumb, n: items.filter(y => y.post === x.post).length, first: x.index });
+    const selIdx = items.findIndex(x => x.sel); // -1 إذا الرابط لحساب مو لستوري محددة
+    const selected = selIdx >= 0 ? selIdx + 1 : null;
+
+    // info=1: يرجّع العدد ورقم الستوري المحددة بس، عشان الاختصار يسأل وش تبي
+    if (q.get('info') === '1') {
+      res.statusCode = 200;
+      res.end(JSON.stringify({ ok: true, count: total, selected, account, platform, album, posts,
+        videos: items.filter(x => x.type === 'video').length, photos: items.filter(x => x.type === 'photo').length }));
+      return;
+    }
+
+    // sel: one | all | toend | next (&n=) | range (&from=&to=)
+    const sel = q.get('sel') || (selected ? 'one' : 'all');
+    const num = (k, d) => { const v = parseInt(q.get(k), 10); return Number.isFinite(v) ? v : d; };
+    const need = () => { if (!selected) fail('الرابط ما فيه ستوري محددة. اختر «الكل» أو «مخصص»'); };
+    let a = 1, b = total;
+    if (sel === 'one') { need(); a = b = selected; }
+    else if (sel === 'toend') { need(); a = selected; }
+    else if (sel === 'next') { need(); a = selected; b = selected + Math.max(0, num('n', 10)); }
+    else if (sel === 'range') { a = num('from', 1); b = num('to', total); }
+    a = Math.max(1, Math.min(a, total)); b = Math.max(a, Math.min(b, total));
+    items = items.slice(a - 1, b).map(({ sel: _s, ...x }) => x);
+    // pick=رقم بوست,رقم بوست… (من قائمة posts) يحمّل البوستات المختارة بس
+    if (q.get('pick')) {
+      const want = new Set(q.get('pick').split(/[,\s]+/).filter(Boolean));
+      items = items.filter(x => want.has(x.post) || want.has(String(x.index)));
+      if (!items.length) fail('ما لقيت البوستات المختارة');
+    }
+    res.statusCode = 200;
+    res.end(JSON.stringify({ ok: true, account, platform, album, total, selected, from: a, to: b, count: items.length, items, ids: items.map(x => x.id || x.url).join('\n') }));
+  } catch (e) {
+    res.statusCode = 200; // نرجّع 200 عشان الاختصار يقرأ رسالة الخطأ ويعرضها
+    res.end(JSON.stringify({ ok: false, count: 0, items: [], error: e instanceof UserError ? e.message : ('خطأ غير متوقع: ' + (e && e.message)) }));
+  }
+};
+module.exports.resolve = resolve;
