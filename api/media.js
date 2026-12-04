@@ -273,6 +273,12 @@ async function igAllPosts(username, max) {
 // ستوريات إنستقرام عن طريق Apify (رصيد مجاني 5$ بالشهر ≈ 1000 ستوري)
 const APIFY_ACTOR = process.env.APIFY_ACTOR || 'gordian~instagram-story-scraper';
 function pickMedia(o) {
+  // أول شي الحقول المعروفة (videoUrl/imageUrl أو شكل إنستقرام الأصلي)
+  const g = (...ks) => { for (const k of ks) { const v = k.split('.').reduce((a, b) => a == null ? a : a[b], o); if (typeof v === 'string' && /^https?:\/\//.test(v)) return v; } return ''; };
+  const v = g('videoUrl', 'video_url', 'videoURL', 'video_versions.0.url', 'video.url');
+  if (v) return { url: v, type: 'video' };
+  const im = g('imageUrl', 'image_url', 'imageURL', 'display_url', 'image_versions2.candidates.0.url', 'image.url');
+  if (im) return { url: im, type: 'photo' };
   // نطلع رابط الفيديو أو الصورة من أي شكل رد
   const vids = [], pics = [];
   const walk = (v, k) => {
