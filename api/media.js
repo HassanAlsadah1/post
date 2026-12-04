@@ -26,8 +26,27 @@ const UA_IPHONE = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleW
 class UserError extends Error {}
 const fail = msg => { throw new UserError(msg); };
 
+// إنستقرام يرد 302 لنفس الرابط عشان يحط كوكيز (csrftoken وغيره)؛ نجمعها ونعيد الطلب
+async function fetchJar(url, opts = {}) {
+  const headers = { ...(opts.headers || {}) };
+  const jar = {};
+  (headers.Cookie || '').split(/;\s*/).forEach(c => { const i = c.indexOf('='); if (i > 0) jar[c.slice(0, i)] = c.slice(i + 1); });
+  let u = url, r;
+  for (let k = 0; k < 5; k++) {
+    headers.Cookie = Object.entries(jar).map(([a, b]) => a + '=' + b).join('; ');
+    if (jar.csrftoken) headers['X-CSRFToken'] = jar.csrftoken;
+    r = await fetch(u, { ...opts, headers, redirect: 'manual', signal: AbortSignal.timeout(15000) });
+    const sc = typeof r.headers.getSetCookie === 'function' ? r.headers.getSetCookie() : [];
+    sc.forEach(line => { const m = line.match(/^([^=;\s]+)=([^;]*)/); if (m && m[2] && m[2] !== '""') jar[m[1]] = m[2]; });
+    if (r.status < 300 || r.status >= 400) return r;
+    const loc = r.headers.get('location'); if (!loc) return r;
+    if (/accounts\/login|challenge/.test(loc)) return r;
+    u = new URL(loc, u).toString();
+  }
+  return r;
+}
 async function getJSON(url, opts = {}) {
-  const r = await fetch(url, { ...opts, signal: AbortSignal.timeout(20000) });
+  const r = opts.headers && opts.headers.Cookie ? await fetchJar(url, opts) : await fetch(url, { ...opts, signal: AbortSignal.timeout(20000) });
   const t = await r.text();
   let j = null; try { j = JSON.parse(t); } catch (e) {}
   return { ok: r.ok, status: r.status, json: j, text: t };
@@ -70,7 +89,9 @@ function igHeaders(withSession) {
     // ننظف القيمة: مسافات أو أسطر أو علامات تنصيص منسوخة بالغلط تخرب الطلب
     let v = String(sid).replace(/^\s*sessionid\s*=\s*/i, '').replace(/[\s"';]/g, '');
     if (!/%3A/i.test(v)) v = v.replace(/:/g, '%3A');
-    h.Cookie = 'sessionid=' + v.replace(/[^\x21-\x7E]/g, '');
+    v = v.replace(/[^\x21-\x7E]/g, '');
+    const uid = (v.match(/^(\d+)%3A/i) || [])[1];
+    h.Cookie = 'sessionid=' + v + (uid ? '; ds_user_id=' + uid : '');
   }
   return h;
 }
@@ -653,7 +674,7 @@ module.exports = async (req, res) => {
       const sid = process.env.IG_SESSIONID || '';
       const out = { hasSession: !!sid, length: sid.length, hasSpace: /\s/.test(sid), startsWithName: /^\s*sessionid/i.test(sid) };
       try {
-        const r = await fetch('https://www.instagram.com/api/v1/media/' + igShortcodeToId('DgiM6yXjabO') + '/info/', { headers: igHeaders(true), signal: AbortSignal.timeout(15000), redirect: 'manual' });
+        const r = await fetchJar('https://www.instagram.com/api/v1/media/' + igShortcodeToId('DgiM6yXjabO') + '/info/', { headers: igHeaders(true) });
         const t = await r.text();
         out.status = r.status; out.location = r.headers.get('location') || '';
         let j = null; try { j = JSON.parse(t); } catch (e) {}
