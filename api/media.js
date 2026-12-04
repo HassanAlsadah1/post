@@ -95,38 +95,51 @@ function igHeaders(withSession) {
   }
   return h;
 }
+const UA_IGAPP = 'Instagram 309.1.0.41.113 Android (31/12; 420dpi; 1080x2209; samsung; SM-G991B; o1s; exynos2100; en_US; 541635890)';
 async function igUser(username) {
   const seen = [];
   const sess = !!process.env.IG_SESSIONID;
+  const U = encodeURIComponent(username);
+  const app = ws => ({ ...igHeaders(ws), 'User-Agent': UA_IGAPP });
+  const pickUser = j => j && ((j.data && j.data.user) || (j.graphql && j.graphql.user) || (j.user && j.user.username ? j.user : null));
   const tries = [];
-  if (sess) tries.push(['www+s', 'https://www.instagram.com/api/v1/users/web_profile_info/?username=', true]);
-  if (sess) tries.push(['i+s', 'https://i.instagram.com/api/v1/users/web_profile_info/?username=', true]);
-  tries.push(['www', 'https://www.instagram.com/api/v1/users/web_profile_info/?username=', false]);
-  for (const [name, base, ws] of tries) {
+  if (sess) {
+    tries.push(['www+s', 'https://www.instagram.com/api/v1/users/web_profile_info/?username=' + U, igHeaders(true)]);
+    tries.push(['i+app', 'https://i.instagram.com/api/v1/users/web_profile_info/?username=' + U, app(true)]);
+    tries.push(['a1+s', 'https://www.instagram.com/' + U + '/?__a=1&__d=dis', igHeaders(true)]);
+  }
+  tries.push(['www', 'https://www.instagram.com/api/v1/users/web_profile_info/?username=' + U, igHeaders(false)]);
+  tries.push(['i+app0', 'https://i.instagram.com/api/v1/users/web_profile_info/?username=' + U, app(false)]);
+  for (const [name, url, headers] of tries) {
     try {
-      const { json, status } = await getJSON(base + encodeURIComponent(username), { headers: igHeaders(ws) });
-      const u = json && json.data && json.data.user;
+      const { json, status } = await getJSON(url, { headers });
+      const u = pickUser(json);
       if (u) return u;
-      seen.push(name + ':' + status);
+      seen.push(name + ':' + status + (json && json.message ? '/' + String(json.message).slice(0, 30) : ''));
     } catch (e) { seen.push(name + ':err'); }
   }
-  // آخر محاولة مع الجلسة: البحث يعطينا رقم الحساب، وبعدين معلوماته
+  // مع الجلسة: البحث يعطينا رقم الحساب، وبعدين معلوماته
   if (sess) {
-    try {
-      const { json } = await getJSON('https://www.instagram.com/web/search/topsearch/?context=user&query=' + encodeURIComponent(username), { headers: igHeaders(true) });
-      const hit = json && (json.users || []).map(x => x.user).find(x => x && x.username && x.username.toLowerCase() === username.toLowerCase());
-      if (hit) {
-        const id = hit.pk || hit.pk_id || hit.id;
-        const r2 = await getJSON('https://www.instagram.com/api/v1/users/' + id + '/info/', { headers: igHeaders(true) });
-        const u = r2.json && r2.json.user;
-        if (u) return { ...u, id: String(u.pk || id), profile_pic_url_hd: (u.hd_profile_pic_url_info && u.hd_profile_pic_url_info.url) || u.profile_pic_url };
-        return { id: String(id), username: hit.username, profile_pic_url: hit.profile_pic_url };
-      }
-      seen.push('search:none');
-    } catch (e) { seen.push('search:err'); }
+    for (const [name, url, headers] of [
+      ['srch', 'https://www.instagram.com/web/search/topsearch/?context=user&query=' + U, igHeaders(true)],
+      ['srch2', 'https://i.instagram.com/api/v1/users/search/?q=' + U, app(true)]
+    ]) {
+      try {
+        const { json, status } = await getJSON(url, { headers });
+        const list = json ? (json.users || []).map(x => x.user || x) : [];
+        const hit = list.find(x => x && x.username && x.username.toLowerCase() === username.toLowerCase());
+        if (!hit) { seen.push(name + ':' + status + '/' + list.length); continue; }
+        const id = String(hit.pk || hit.pk_id || hit.id);
+        try {
+          const r2 = await getJSON('https://i.instagram.com/api/v1/users/' + id + '/info/', { headers: app(true) });
+          const u = r2.json && r2.json.user;
+          if (u) return { ...u, id, profile_pic_url_hd: (u.hd_profile_pic_url_info && u.hd_profile_pic_url_info.url) || u.profile_pic_url };
+        } catch (e) {}
+        return { id, username: hit.username, profile_pic_url: hit.profile_pic_url };
+      } catch (e) { seen.push(name + ':err'); }
+    }
   }
-  if (seen.length && seen.every(x => /:404$|search:none/.test(x))) fail('حساب إنستقرام غير موجود: ' + username);
-  fail('إنستقرام رفض يعطي بيانات الحساب (' + seen.join(' ') + ')');
+  fail('ما قدرت أجيب حساب إنستقرام ' + username + ' (' + seen.join(' ') + ')');
 }
 async function igAvatar(username) { return tag(await igAvatarRaw(username), username); }
 async function igAvatarRaw(username) {
