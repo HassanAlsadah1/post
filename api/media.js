@@ -582,13 +582,18 @@ module.exports = async (req, res) => {
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
   res.setHeader('Cache-Control', 'no-store');
   try {
-    if (q.get('tagimg') === '1') {
-      // src يجي مشفّر base64url عشان الاختصار ما يتلخبط ويحسب الرابط الداخلي رابط ثاني
-      const src = q.get('s') ? Buffer.from(q.get('s'), 'base64url').toString('utf8') : (q.get('src') || '');
-      const img = await tagImage(src, q.get('tag') || '', q.get('mode') || '');
+    // رابط الصورة الموسومة صار مسار بدون ? و & و % :  /i/<الحساب>/<base64>.jpg
+    const pm = (req.url || '').match(/\/i\/([A-Za-z0-9._-]+)\/([A-Za-z0-9_-]+)/);
+    if (pm || q.get('tagimg') === '1') {
+      const s64 = pm ? pm[2] : (q.get('s') || '').replace(/\.jpg$/, '');
+      const acc = pm ? pm[1] : (q.get('a') || q.get('tag') || '');
+      const tg = acc ? '@' + acc.replace(/^@/, '') : '';
+      const src = s64 ? Buffer.from(s64, 'base64url').toString('utf8') : (q.get('src') || '');
+      if (!/^https?:\/\//.test(src)) fail('رابط الصورة وصل ناقص للسيرفر (اتأكد ما فيه URL Encode قبل Get Contents)');
+      const img = await tagImage(src, tg, q.get('mode') || '');
       res.statusCode = 200;
       res.setHeader('Content-Type', 'image/jpeg');
-      res.setHeader('Content-Disposition', 'inline; filename="' + (q.get('tag') || 'photo').replace(/[^\w.@-]/g, '') + '.jpg"');
+      res.setHeader('Content-Disposition', 'inline; filename="' + (tg || 'photo').replace(/[^\w.@-]/g, '') + '.jpg"');
       res.setHeader('Cache-Control', 'public, max-age=86400');
       res.end(img); return;
     }
@@ -649,9 +654,9 @@ module.exports = async (req, res) => {
     // tag=1: الصور تمر على سيرفرك عشان ينكتب فيها @الحساب، فتنبحث في تطبيق الصور
     if ((q.get('tag') === '1' || q.get('tag') === 'bar') && account) {
       const origin = 'https://' + (req.headers && req.headers.host || 'post-five-gamma.vercel.app');
-      const t = '@' + account.replace(/^@/, '');
-      const md = q.get('tag') === 'bar' ? '&mode=bar' : '';
-      items = items.map(x => x.type === 'photo' ? { ...x, url: `${origin}/api/media?tagimg=1${md}&tag=${encodeURIComponent(t)}&s=${Buffer.from(x.url, 'utf8').toString('base64url')}` } : x);
+      const a = account.replace(/^@/, '').replace(/[^A-Za-z0-9._-]/g, '');
+      const md = q.get('tag') === 'bar' ? '?mode=bar' : '';
+      items = items.map(x => x.type === 'photo' ? { ...x, url: `${origin}/i/${a}/${Buffer.from(x.url, 'utf8').toString('base64url')}.jpg${md}` } : x);
     }
     // pick=رقم بوست,رقم بوست… (من قائمة posts) يحمّل البوستات المختارة بس
     if (q.get('pick')) {
