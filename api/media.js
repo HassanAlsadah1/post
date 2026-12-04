@@ -232,12 +232,29 @@ async function snapAvatarRaw(username) {
 // ---------- X ----------
 async function xAvatar(username) { return tag(await xAvatarRaw(username), username); }
 async function xAvatarRaw(username) {
-  const { json } = await getJSON('https://api.fxtwitter.com/' + encodeURIComponent(username), { headers: { 'User-Agent': 'post-card/1.0' } });
-  const u = json && json.user;
-  if (!u) fail('ما لقيت حساب X: ' + username);
-  const items = [{ url: (u.avatar_url || '').replace(/_(normal|bigger|mini|200x200|400x400)\./, '.'), type: 'photo', name: username + '_profile.jpg' }];
-  if (u.banner_url) items.push({ url: u.banner_url.replace(/\/\d+x\d+$/, '') + '/1500x500', type: 'photo', name: username + '_banner.jpg' });
-  return items;
+  // نجرب أكثر من مصدر لأن fxtwitter يغيّر شكل الرد أحياناً
+  const tries = [
+    'https://api.fxtwitter.com/' + encodeURIComponent(username),
+    'https://api.fxtwitter.com/2/profile/' + encodeURIComponent(username),
+    'https://api.vxtwitter.com/' + encodeURIComponent(username)
+  ];
+  const log = [];
+  for (const t of tries) {
+    try {
+      const { json, status } = await getJSON(t, { headers: { 'User-Agent': UA_WEB, 'Accept': 'application/json' } });
+      const u = json && (json.user || (json.data && json.data.user) || json.profile || json);
+      const av = u && (u.avatar_url || u.profile_image_url || u.profile_image_url_https || (u.avatar && (u.avatar.url || u.avatar.image_url)));
+      if (av) {
+        const items = [{ url: String(av).replace(/_(normal|bigger|mini|200x200|400x400)\./, '.'), type: 'photo', name: username + '_profile.jpg', thumb: av }];
+        const bn = u.banner_url || u.profile_banner_url || (u.banner && u.banner.url);
+        if (bn) items.push({ url: String(bn).replace(/\/(\d+x\d+|ipad|ipad_retina|web|web_retina|mobile|mobile_retina)$/, '') + '/1500x500', type: 'photo', name: username + '_banner.jpg', thumb: bn });
+        return items;
+      }
+      log.push(t.replace('https://', '') + ' ' + status);
+    } catch (e) { log.push(t.replace('https://', '') + ' ' + e.message); }
+  }
+  // آخر حل: unavatar يرجّع الصورة نفسها
+  return [{ url: 'https://unavatar.io/x/' + encodeURIComponent(username) + '?fallback=false', type: 'photo', name: username + '_profile.jpg', note: 'fallback: ' + log.join(' | ') }];
 }
 
 // ---------- تيك توك ----------
