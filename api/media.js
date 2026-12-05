@@ -1299,6 +1299,18 @@ module.exports = async (req, res) => {
       return;
     }
     // فحص جلسة إنستقرام: /api/media?debug=ig  (ما يطلع قيمة الجلسة نفسها)
+    if (q.get('debug') === 'fetch') {
+      // تجربة: هل السيرفر يقدر ينزّل رابط CDN بهيدرز مختلفة؟
+      const u = q.get('u'); const out = {};
+      const uas = { none: '', safari: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1', shortcuts: 'Shortcuts/3000 CFNetwork/1568.100.1 Darwin/24.0.0', chrome: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36' };
+      for (const [k, ua] of Object.entries(uas)) {
+        for (const rg of ['', 'bytes=0-']) {
+          try { const h = {}; if (ua) h['User-Agent'] = ua; if (rg) h.Range = rg; const r = await fetch(u, { headers: h, redirect: 'manual' }); const b = Buffer.from(await r.arrayBuffer()); out[k + (rg ? '+range' : '')] = [r.status, b.length, b.slice(0, 16).toString('latin1').replace(/[^\x20-\x7e]/g, '.')]; }
+          catch (e) { out[k + (rg ? '+range' : '')] = 'ERR ' + e.message; }
+        }
+      }
+      res.statusCode = 200; res.end(JSON.stringify(out)); return;
+    }
     if (q.get('debug') === 'ig') {
       const sid = process.env.IG_SESSIONID || '';
       const out = { hasSession: !!sid, length: sid.length, hasSpace: /\s/.test(sid), startsWithName: /^\s*sessionid/i.test(sid) };
