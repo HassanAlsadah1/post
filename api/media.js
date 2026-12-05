@@ -964,6 +964,14 @@ module.exports = async (req, res) => {
         near_snapList: near('snapList'),
         scripts: (text.match(/<script[^>]*id="[^"]+"/g) || []).slice(0, 10)
       };
+      // أسماء الحقول اللي قبل روابط sc-cdn (الشكل الجديد مهرّب \")
+      const keyCount = {};
+      for (const m of text.matchAll(/\\?"(\w+)\\?":\\?"(https:[^"\\]*sc-cdn\.net[^"\\]*)/g)) keyCount[m[1]] = (keyCount[m[1]] || 0) + 1;
+      out.urlKeys = keyCount;
+      const snips = []; let from = 0;
+      for (let k = 0; k < 4; k++) { const i = text.indexOf('sc-cdn.net', from); if (i < 0) break; snips.push(text.slice(Math.max(0, i - 260), i + 120).replace(/\s+/g, ' ')); from = i + 4000; }
+      out.snips = snips;
+      for (const w of ['snapMediaType', 'mediaType', 'snapUrls', 'mediaPreviewUrl', 'snapIndex', 'storyId', 'curatedHighlights', 'spotlightHighlights', 'publicProfileInfo', 'snaps']) out['c_' + w] = (text.match(new RegExp(w, 'g')) || []).length;
       res.end(JSON.stringify(out, null, 1)); return;
     }
     if (q.get('debug') === 'tt3') {
