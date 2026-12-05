@@ -498,6 +498,12 @@ async function snapStories(username, avatarFallback = true, link = '', kind = ''
     // رابط الحساب = الستوري الحالية بس. الهايلايت/السبوتلايت لو الرابط لها أو طلبتها
     const want = kind || (/\/highlight\//.test(link) ? 'highlight' : /\/spotlight/.test(link) ? 'spotlight' : 'story');
     let pick = all.filter(x => x.kind === want);
+    // رابط مقطع سبوتلايت محدد (/spotlight/<id>): نرجّع المقطع هذا بس، مو كل سبوتلايت الحساب
+    if (want === 'spotlight' && /\/spotlight\/[^/?#]+/.test(link)) {
+      const one = pick.filter(x => x.sel);
+      if (one.length) return tag(one.map(({ sel: _s, ...x }) => x), username);
+      try { return tag(await snapSpotlight(link), username); } catch (e) { /* نكمل بالقائمة */ }
+    }
     if (!pick.length && want === 'story') pick = all.filter(x => x.kind === 'highlight');
     if (!pick.length) pick = all;
     if (pick.length) return tag(pick, username);
