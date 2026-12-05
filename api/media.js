@@ -646,17 +646,20 @@ async function igPost(code, imgIndex) {
   }
   // بدون جلسة: البيانات المخفية في صفحة العرض
   const { text } = await getHTML(`https://www.instagram.com/p/${code}/embed/captioned/`, UA_IPHONE);
-  const u = /"(display_url|video_url)"/.test(text) ? text : text.replace(/\\(["\\/])/g, '$1');
+  // الصفحة فيها JSON مهرّب أكثر من مرة أحياناً: نشيل كل الهروب قبل " و / عشان نلقى video_url
+  const u = text.replace(/\\+(["\/])/g, '$1').replace(/\\+u0026/g, '&');
   const V = '((?:[^"\\\\]|\\\\.)*)';
   const js = v => { try { return JSON.parse('"' + v + '"'); } catch (e) { return v; } };
   // كل صورة/مقطع في البوست: نمر على display_url بالترتيب، وإذا الجزء حقه فيه video_url يكون مقطع
   const ms = [...u.matchAll(new RegExp('"display_url":"' + V + '"', 'g'))];
   const items = [], seen = new Set();
   ms.forEach((m, k) => {
-    const seg = u.slice(m.index, k + 1 < ms.length ? ms[k + 1].index : m.index + 4000);
+    // is_video يجي قبل display_url، و video_url ممكن يجي بعده بمسافة طويلة (بعد بيانات الحساب)
+    const seg = u.slice(m.index, k + 1 < ms.length ? ms[k + 1].index : u.length);
+    const pre = u.slice(Math.max(0, m.index - 120), m.index);
     const pic = js(m[1]);
     const vm = seg.match(new RegExp('"video_url":"' + V + '"'));
-    const isVid = /"is_video":true/.test(seg) && vm;
+    const isVid = /"is_video":true/.test(pre + seg.slice(0, 4000)) && vm;
     const url = isVid ? js(vm[1]) : pic;
     if (seen.has(pic)) {
       // الغلاف يتكرر مع أول عنصر؛ لو العنصر نفسه مقطع نحدّثه
