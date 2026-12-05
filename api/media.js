@@ -199,6 +199,29 @@ async function igReels(reelId, onlyPk) {
   return parseReel(json, reelId, onlyPk);
 }
 // يحوّل رد إنستقرام (reels_media) لقائمة ملفات. يُستخدم كمان لما الجوال نفسه يجيب الرد ويرسله
+// صفحة /stories/<user>/ فيها JSON جاهز: "xdt_api__v1__feed__reels_media":{"reels_media":[...]}
+function igReelsFromHtml(html) {
+  const key = '"xdt_api__v1__feed__reels_media":';
+  let from = 0;
+  while (true) {
+    const k = html.indexOf(key, from);
+    if (k < 0) return null;
+    let i = k + key.length; while (html[i] === ' ') i++;
+    if (html[i] !== '{') { from = i; continue; }
+    let depth = 0, inStr = false, esc = false, j = i;
+    for (; j < html.length; j++) {
+      const c = html[j];
+      if (inStr) { if (esc) esc = false; else if (c === '\\') esc = true; else if (c === '"') inStr = false; continue; }
+      if (c === '"') inStr = true; else if (c === '{') depth++; else if (c === '}') { if (--depth === 0) break; }
+    }
+    try {
+      const o = JSON.parse(html.slice(i, j + 1));
+      if (o && o.reels_media && o.reels_media.length && (o.reels_media[0].items || []).length) return o.reels_media;
+    } catch (e) {}
+    from = j;
+  }
+}
+
 function parseReel(json, reelId, onlyPk) {
   if (!json || json.message === 'login_required' || json.require_login) fail('جلسة إنستقرام في الاختصار انتهت: سجّل دخول من جديد وحدّث القيمة');
   let reel = (json.reels && (json.reels[reelId] || Object.values(json.reels)[0])) || (json.reels_media && json.reels_media[0]);
@@ -1273,6 +1296,16 @@ module.exports = async (req, res) => {
     }
     // الجوال يجيب الستوريات من إنستقرام بنفسه ويرسل الرد هنا (POST) عشان نرتبه
     let posted = null;
+    if (req.method === 'POST' && q.get('igpage') === '1') {
+      let html = req.body;
+      if (html == null || (typeof html === 'object' && !Buffer.isBuffer(html))) { const chunks = []; for await (const c of req) chunks.push(c); html = chunks.length ? Buffer.concat(chunks).toString('utf8') : (typeof req.body === 'object' ? JSON.stringify(req.body) : ''); }
+      if (Buffer.isBuffer(html)) html = html.toString('utf8');
+      const rm = igReelsFromHtml(String(html || ''));
+      if (!rm) fail(/login|"require_login"/.test(html || '') && !/reels_media/.test(html || '') ? 'جلسة إنستقرام في الاختصار انتهت: حدّث الكوكيز' : 'ما لقيت ستوريات بالصفحة (يمكن الحساب ما عنده ستوري الحين)');
+      posted = parseReel({ reels_media: rm }, '', '');
+      { const o = 'https://' + (req.headers && req.headers.host || 'post-five-gamma.vercel.app'); const ac = encodeURIComponent((posted.account || '').replace(/^@/, ''));
+        posted.forEach(x => { x.src = x.url; if (x.type === 'photo') x.tagurl = `${o}/api/media?tagbin=1&a=${ac}`; }); }
+    }
     if (req.method === 'POST' && q.get('igjson') === '1') {
       let body = req.body;
       if (body == null) { const chunks = []; for await (const c of req) chunks.push(c); body = Buffer.concat(chunks).toString('utf8'); }
