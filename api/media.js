@@ -395,14 +395,21 @@ function nextData(html) {
   try { return m ? JSON.parse(m[1]) : null; } catch (e) { return null; }
 }
 async function snapPage(username) {
-  for (const u of [`https://www.snapchat.com/@${username}`, `https://www.snapchat.com/add/${username}`, `https://story.snapchat.com/@${username}`]) {
-    try {
-      const { text } = await getHTML(u, UA_IPHONE);
-      const d = nextData(text);
-      if (d && d.props && d.props.pageProps) return d.props.pageProps;
-    } catch (e) {}
+  const seen = [];
+  const urls = [`https://www.snapchat.com/@${username}`, `https://www.snapchat.com/add/${username}`, `https://story.snapchat.com/@${username}`];
+  for (const ua of [UA_IPHONE, UA_WEB]) {
+    for (const u of urls) {
+      try {
+        const { status, text } = await getHTML(u, ua, { 'Accept': 'text/html,application/xhtml+xml' });
+        const d = nextData(text);
+        const pp = d && d.props && d.props.pageProps;
+        if (pp && (pp.userProfile || pp.story || pp.curatedHighlights || pp.spotlightHighlights)) return pp;
+        seen.push(status + (d ? (pp ? '/np' : '/nd') : '/nx'));
+      } catch (e) { seen.push('err'); }
+    }
   }
-  fail('ما قدرت أفتح حساب سناب: ' + username);
+  if (seen.every(x => /^404/.test(x))) fail('حساب سناب غير موجود: ' + username);
+  fail('ما قدرت أفتح حساب سناب: ' + username + ' (' + seen.join(' ') + ')');
 }
 function snapAvatarFrom(pp) {
   const info = (pp.userProfile && (pp.userProfile.publicProfileInfo || pp.userProfile.userInfo)) || {};
