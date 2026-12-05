@@ -200,6 +200,18 @@ async function igReels(reelId, onlyPk) {
 }
 // يحوّل رد إنستقرام (reels_media) لقائمة ملفات. يُستخدم كمان لما الجوال نفسه يجيب الرد ويرسله
 // صفحة /stories/<user>/ فيها JSON جاهز: "xdt_api__v1__feed__reels_media":{"reels_media":[...]}
+// روابط صور الستوري طويلة والاختصارات تقصّها فيطلع "Bad URL hash".
+// التوقيع الجديد يكفيه stp + _nc_zt + _nc_ss + _nc_ct (تجربة فعلية)
+function shortIgImg(url) {
+  try {
+    const u = new URL(url);
+    if (!u.searchParams.get('_nc_ss') || !u.searchParams.get('_nc_ct')) return url;
+    const keep = ['stp', '_nc_zt', '_nc_ss', '_nc_ct'];
+    const n = new URL(u.origin + u.pathname);
+    keep.forEach(k => { const v = u.searchParams.get(k); if (v != null) n.searchParams.set(k, v); });
+    return n.toString();
+  } catch (e) { return url; }
+}
 function igReelsFromHtml(html) {
   const key = '"xdt_api__v1__feed__reels_media":';
   let from = 0;
@@ -1314,7 +1326,7 @@ module.exports = async (req, res) => {
       if (!rm) fail(/login|"require_login"/.test(html || '') && !/reels_media/.test(html || '') ? 'جلسة إنستقرام في الاختصار انتهت: حدّث الكوكيز' : 'ما لقيت ستوريات بالصفحة (يمكن الحساب ما عنده ستوري الحين)');
       posted = parseReel({ reels_media: rm }, '', '');
       { const o = 'https://' + (req.headers && req.headers.host || 'post-five-gamma.vercel.app'); const ac = encodeURIComponent((posted.account || '').replace(/^@/, ''));
-        posted.forEach(x => { x.src = x.url; if (x.type === 'photo') x.tagurl = `${o}/api/media?tagbin=1&a=${ac}`; }); }
+        posted.forEach(x => { x.src = x.type === 'photo' ? shortIgImg(x.url) : x.url; if (x.type === 'photo') x.tagurl = `${o}/api/media?tagbin=1&a=${ac}`; }); }
     }
     if (req.method === 'POST' && q.get('igjson') === '1') {
       let body = req.body;
