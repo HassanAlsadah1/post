@@ -1159,6 +1159,13 @@ module.exports = async (req, res) => {
       res.end(img); return;
     }
     // فحص رد Apify من آخر تشغيل (ما يكلّف شي): /api/media?debug=apify
+    if (q.get('debug') === 'spot') {
+      const link = await expand(q.get('u') || ''); const { status, text } = await getHTML(link, UA_IPHONE);
+      const un = snapUnescape(text); const id = (link.match(/\/spotlight\/([^/?#]+)/) || [])[1] || '';
+      const idx = []; let i = -1; while ((i = un.indexOf(id, i + 1)) >= 0 && idx.length < 6) idx.push(i);
+      res.statusCode = 200; res.end(JSON.stringify({ status, len: text.length, id, idx, ctx: idx.slice(0, 4).map(k => un.slice(Math.max(0, k - 300), k + 500)),
+        vids: (un.match(/"videoUrl":"[^"]{0,90}/g) || []).length, raw: (un.match(/"rawSnapId":"[^"]+"/g) || []).slice(0, 3), mp4: (un.match(/https:[^"]{0,60}\.mp4/g) || []).length, contentUrl: (un.match(/"contentUrl":"[^"]{0,120}/g) || []).slice(0, 2) }, null, 1)); return;
+    }
     if (q.get('debug') === 'expand') { res.statusCode = 200; res.end(JSON.stringify({ url: await expand(q.get('u') || '') })); return; }
     if (q.get('debug') === 'snap') {
       const user = (q.get('user') || 'snapchat').replace(/^@/, '');
