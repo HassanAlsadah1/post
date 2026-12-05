@@ -948,6 +948,24 @@ module.exports = async (req, res) => {
       res.end(img); return;
     }
     // فحص رد Apify من آخر تشغيل (ما يكلّف شي): /api/media?debug=apify
+    if (q.get('debug') === 'snap') {
+      const user = (q.get('user') || 'snapchat').replace(/^@/, '');
+      const { status, text } = await getHTML('https://www.snapchat.com/@' + user, UA_IPHONE, { 'Accept': 'text/html' });
+      const near = (k, n = 160) => { const i = text.indexOf(k); return i < 0 ? '' : text.slice(Math.max(0, i - 40), i + n).replace(/\s+/g, ' '); };
+      const out = {
+        status, len: text.length,
+        title: (text.match(/<title>([^<]*)/) || [])[1] || '',
+        hasNextData: text.includes('__NEXT_DATA__'),
+        hasNextF: text.includes('__next_f'),
+        count_mediaUrl: (text.match(/mediaUrl/g) || []).length,
+        count_snapList: (text.match(/snapList/g) || []).length,
+        count_sccdn: (text.match(/sc-cdn\.net/g) || []).length,
+        near_mediaUrl: near('mediaUrl'),
+        near_snapList: near('snapList'),
+        scripts: (text.match(/<script[^>]*id="[^"]+"/g) || []).slice(0, 10)
+      };
+      res.end(JSON.stringify(out, null, 1)); return;
+    }
     if (q.get('debug') === 'tt3') {
       const user = (q.get('user') || 'tiktok').replace(/^@/, '');
       const out = { user, tries: [] };
