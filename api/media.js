@@ -1302,6 +1302,7 @@ module.exports = async (req, res) => {
       { const chunks = []; for await (const c of req) chunks.push(c); html = Buffer.concat(chunks).toString('utf8'); }
       if (!html) { try { const b = req.body; html = Buffer.isBuffer(b) ? b.toString('utf8') : (typeof b === 'string' ? b : JSON.stringify(b || '')); } catch (e) {} }
       const rm = igReelsFromHtml(String(html || ''));
+      if (!rm && q.get('dbg') === '1') { const h = String(html || ''); fail('تشخيص: len=' + h.length + ' title=' + ((h.match(/<title[^>]*>([^<]*)/) || [])[1] || '-') + ' reels=' + (h.indexOf('reels_media') >= 0) + ' login=' + /accounts\/login/.test(h) + ' start=' + h.slice(0, 120).replace(/\s+/g, ' ')); }
       if (!rm) fail(/login|"require_login"/.test(html || '') && !/reels_media/.test(html || '') ? 'جلسة إنستقرام في الاختصار انتهت: حدّث الكوكيز' : 'ما لقيت ستوريات بالصفحة (يمكن الحساب ما عنده ستوري الحين)');
       posted = parseReel({ reels_media: rm }, '', '');
       { const o = 'https://' + (req.headers && req.headers.host || 'post-five-gamma.vercel.app'); const ac = encodeURIComponent((posted.account || '').replace(/^@/, ''));
