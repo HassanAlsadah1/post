@@ -1326,7 +1326,7 @@ module.exports = async (req, res) => {
       if (!rm) fail(/login|"require_login"/.test(html || '') && !/reels_media/.test(html || '') ? 'جلسة إنستقرام في الاختصار انتهت: حدّث الكوكيز' : 'ما لقيت ستوريات بالصفحة (يمكن الحساب ما عنده ستوري الحين)');
       posted = parseReel({ reels_media: rm }, '', '');
       { const o = 'https://' + (req.headers && req.headers.host || 'post-five-gamma.vercel.app'); const ac = encodeURIComponent((posted.account || '').replace(/^@/, ''));
-        posted.forEach(x => { x.src = x.type === 'photo' ? shortIgImg(x.url) : x.url; if (x.type === 'photo') x.tagurl = `${o}/api/media?tagbin=1&a=${ac}`; }); posted.filter(x => x.type === 'photo').forEach(x => console.log('igpage photo', x.src, '|full|', x.url)); }
+        posted.forEach(x => { x.src = x.url; if (x.type === 'photo') x.tagurl = `${o}/api/media?tagbin=1&a=${ac}`; }); }
     }
     if (req.method === 'POST' && q.get('igjson') === '1') {
       let body = req.body;
