@@ -4,6 +4,7 @@
     "api/media.js": { "maxDuration": 60, "includeFiles": "fonts/**" }
   },
   "rewrites": [
-    { "source": "/i/:path*", "destination": "/api/media?ip=:path*" }
+    { "source": "/i/:path*", "destination": "/api/media?ip=:path*" },
+    { "source": "/v/:path*", "destination": "/api/media?vp=:path*" }
   ]
 }
