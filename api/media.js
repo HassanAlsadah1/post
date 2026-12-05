@@ -394,6 +394,22 @@ function nextData(html) {
   const m = html.match(/<script id="__NEXT_DATA__"[^>]*>([\s\S]*?)<\/script>/);
   try { return m ? JSON.parse(m[1]) : null; } catch (e) { return null; }
 }
+function snapUnescape(t) {
+  return t.replace(/\\\\"/g, '"').replace(/\\"/g, '"').replace(/\\u0026/g, '&').replace(/\\\//g, '/');
+}
+// من الشكل الجديد: سبوتلايت (rawSnapId + posterUrl + videoUrl) والستوري (snapList/snapUrls إن وجدت)
+function snapFromRsc(un, username, link) {
+  const items = [], seen = new Set();
+  const add = (url, type, kind, id, thumb) => {
+    if (!url || seen.has(url)) return; seen.add(url);
+    items.push({ url, type, name: `snap_${username}_${kind}_${items.length + 1}.${type === 'video' ? 'mp4' : 'jpg'}`, id: 'sn' + (id || url.split('?')[0].slice(-40)), thumb: thumb || (type === 'photo' ? url : ''), kind, sel: !!(id && link && link.includes(id)) });
+  };
+  // ستوري بالشكل القديم لو ظهرت داخل الصفحة
+  for (const m of un.matchAll(/"snapId":\{"value":"([^"]+)"\}[^{}]*?"snapMediaType":(\d)[^{}]*?"snapUrls":\{"mediaUrl":"([^"]+)"(?:,"mediaPreviewUrl":\{"value":"([^"]+)"\})?/g)) add(m[3], m[2] === '1' ? 'video' : 'photo', 'story', m[1], m[4]);
+  // سبوتلايت
+  for (const m of un.matchAll(/"rawSnapId":"([^"]+)"[^{}]*?"posterUrl":"([^"]+)","videoUrl":"([^"]+)"/g)) add(m[3], 'video', 'spotlight', m[1], m[2]);
+  return items;
+}
 async function snapPage(username) {
   const seen = [];
   const urls = [`https://www.snapchat.com/@${username}`, `https://www.snapchat.com/add/${username}`, `https://story.snapchat.com/@${username}`];
@@ -404,6 +420,8 @@ async function snapPage(username) {
         const d = nextData(text);
         const pp = d && d.props && d.props.pageProps;
         if (pp && (pp.userProfile || pp.story || pp.curatedHighlights || pp.spotlightHighlights)) return pp;
+        // الشكل الجديد لموقع سناب (Next App Router): البيانات داخل __next_f مهرّبة
+        if (status === 200 && text.includes('__next_f') && /sc-cdn\.net/.test(text)) return { _rsc: snapUnescape(text) };
         seen.push(status + (d ? (pp ? '/np' : '/nd') : '/nx'));
       } catch (e) { seen.push('err'); }
     }
@@ -412,12 +430,21 @@ async function snapPage(username) {
   fail('ما قدرت أفتح حساب سناب: ' + username + ' (' + seen.join(' ') + ')');
 }
 function snapAvatarFrom(pp) {
+  if (pp._rsc) { const m = pp._rsc.match(/"profilePictureUrl":"(https:[^"]+)"/); return m ? [{ url: m[1], type: 'photo', name: 'snap_profile.jpg' }] : []; }
   const info = (pp.userProfile && (pp.userProfile.publicProfileInfo || pp.userProfile.userInfo)) || {};
   const url = info.profilePictureUrl || info.squareHeroImageUrl || (info.bitmoji3d && info.bitmoji3d.avatarImage && info.bitmoji3d.avatarImage.url);
   return url ? [{ url, type: 'photo', name: 'snap_profile.jpg' }] : [];
 }
 async function snapStories(username, avatarFallback = true, link = '') {
   const pp = await snapPage(username);
+  if (pp._rsc) {
+    const all = snapFromRsc(pp._rsc, username, link);
+    const stories = all.filter(x => x.kind === 'story');
+    const pick = stories.length ? stories : all;
+    if (pick.length) return tag(pick, username);
+    if (avatarFallback) { const a = snapAvatarFrom(pp); if (a.length) return tag(a, username); }
+    fail('ما فيه ستوريات عامة حالياً عند حساب السناب هذا');
+  }
   // الستوري الحالية + كل الهايلايتس (الستوريات المحفوظة) + السبوتلايت المثبت
   const lists = [];
   if (pp.story && pp.story.snapList) lists.push(['story', pp.story.snapList]);
@@ -981,6 +1008,8 @@ module.exports = async (req, res) => {
       out.lists = lists;
       const iv = un.indexOf('"videoUrl"'); out.aroundVideo = iv < 0 ? '' : un.slice(Math.max(0, iv - 500), iv + 300).replace(/\s+/g, ' ');
       const ic = un.indexOf('"contentUrl"'); out.aroundContent = ic < 0 ? '' : un.slice(Math.max(0, ic - 400), ic + 200).replace(/\s+/g, ' ');
+      { const ctx = []; let f = 0; for (let k = 0; k < 4; k++) { const i = un.indexOf('"story"', f); if (i < 0) break; ctx.push(un.slice(Math.max(0, i - 220), i + 220).replace(/\s+/g, ' ')); f = i + 500; } out.storyCtx = ctx; }
+      out.parsed = (() => { const a = snapFromRsc(snapUnescape(text), user, ''); return { total: a.length, story: a.filter(x => x.kind === 'story').length, spotlight: a.filter(x => x.kind === 'spotlight').length }; })();
       for (const w of ['story', 'Story', 'highlight', 'Highlight', 'spotlight', 'Spotlight']) out['u_' + w] = (un.match(new RegExp('"' + w + '\\w*"', 'g')) || []).slice(0, 8);
       for (const w of ['snapMediaType', 'mediaType', 'snapUrls', 'mediaPreviewUrl', 'snapIndex', 'storyId', 'curatedHighlights', 'spotlightHighlights', 'publicProfileInfo', 'snaps']) out['c_' + w] = (text.match(new RegExp(w, 'g')) || []).length;
       res.end(JSON.stringify(out, null, 1)); return;
