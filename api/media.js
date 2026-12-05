@@ -502,7 +502,7 @@ async function snapStories(username, avatarFallback = true, link = '', kind = ''
     if (want === 'spotlight' && /\/spotlight\/[^/?#]+/.test(link)) {
       const one = pick.filter(x => x.sel);
       if (one.length) return tag(one.map(({ sel: _s, ...x }) => x), username);
-      try { return tag(await snapSpotlight(link), username); } catch (e) { /* نكمل بالقائمة */ }
+      return tag(await snapSpotlight(link), username);
     }
     if (!pick.length && want === 'story') pick = all.filter(x => x.kind === 'highlight');
     if (!pick.length) pick = all;
@@ -542,6 +542,8 @@ async function snapSpotlight(link) {
     const all = snapFromRsc(un, user, link).filter(x => x.kind === 'spotlight');
     const one = (id && all.find(x => x.sel)) || (!id && all[0]);
     if (one) { const { sel: _s, ...x } = one; return [x]; }
+    // المقطع نفسه مو موجود بالصفحة: لا ناخذ مقطع مقترح ثاني بالغلط
+    if (id) fail('هذا السبوتلايت سناب ما يعرضه على الويب (محذوف أو مقيّد)، فما أقدر أحمّله');
     const cu = un.match(/"contentUrl":"(https:[^"]+)"/);
     if (cu) return [{ url: cu[1].replace(/\\u0026/g, '&'), type: 'video', name: 'snap_spotlight.mp4' }];
   }
