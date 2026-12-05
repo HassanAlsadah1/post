@@ -844,6 +844,100 @@ async function barImage(buf, tag) {
 }
 
 // نجيب الصورة بأكثر من طريقة؛ إنستقرام أحياناً يرفض (403) فنجيب رابط جديد للبوست ونعيد
+// ---------- وسم الفيديو: نكتب اسم الحساب كـ"الكاميرا" داخل ملف MP4 بدون إعادة ترميز ----------
+function mp4Box(type, body) {
+  const t = Buffer.isBuffer(type) ? type : Buffer.from(type, 'latin1');
+  const h = Buffer.alloc(8); h.writeUInt32BE(8 + body.length, 0); t.copy(h, 4);
+  return Buffer.concat([h, body]);
+}
+function videoMetaBoxes(tag) {
+  const txt = Buffer.from(tag, 'utf8');
+  // udta (الشكل القديم): ©mak ©mod
+  const qtText = s => { const b = Buffer.from(s, 'utf8'); const h = Buffer.alloc(4); h.writeUInt16BE(b.length, 0); h.writeUInt16BE(0x55C4, 2); return Buffer.concat([h, b]); };
+  const udta = mp4Box('udta', Buffer.concat([
+    mp4Box(Buffer.from([0xA9, 0x6D, 0x61, 0x6B]), qtText(tag)),
+    mp4Box(Buffer.from([0xA9, 0x6D, 0x6F, 0x64]), qtText(tag))
+  ]));
+  // meta (شكل الآيفون): hdlr mdta + keys + ilst
+  const keys = ['com.apple.quicktime.make', 'com.apple.quicktime.model', 'com.apple.quicktime.description'];
+  const hdlr = mp4Box('hdlr', Buffer.concat([Buffer.alloc(8), Buffer.from('mdta'), Buffer.alloc(12), Buffer.from([0])]));
+  const kHead = Buffer.alloc(8); kHead.writeUInt32BE(keys.length, 4);
+  const keysBox = mp4Box('keys', Buffer.concat([kHead, ...keys.map(k => { const b = Buffer.from(k); const h = Buffer.alloc(8); h.writeUInt32BE(8 + b.length, 0); h.write('mdta', 4, 'latin1'); return Buffer.concat([h, b]); })]));
+  const ilst = mp4Box('ilst', Buffer.concat(keys.map((k, i) => {
+    const dh = Buffer.alloc(8); dh.writeUInt32BE(1, 0); // نوع 1 = UTF-8، وlocale صفر
+    const idx = Buffer.alloc(4); idx.writeUInt32BE(i + 1, 0);
+    return mp4Box(idx, mp4Box('data', Buffer.concat([dh, txt])));
+  })));
+  const meta = mp4Box('meta', Buffer.concat([hdlr, keysBox, ilst]));
+  return [udta, meta];
+}
+function mp4Children(buf, start, end) {
+  const out = []; let i = start;
+  while (i + 8 <= end) {
+    let size = buf.readUInt32BE(i); const type = buf.toString('latin1', i + 4, i + 8); let hdr = 8;
+    if (size === 1) { size = Number(buf.readBigUInt64BE(i + 8)); hdr = 16; } else if (size === 0) size = end - i;
+    if (size < hdr || i + size > end) break;
+    out.push({ type, start: i, size, hdr }); i += size;
+  }
+  return out;
+}
+// shift = كم بايت تزحزحت البيانات (mdat) بعد ما كبر moov
+function shiftChunkOffsets(buf, start, end, shift) {
+  for (const c of mp4Children(buf, start, end)) {
+    if (['trak', 'mdia', 'minf', 'stbl'].includes(c.type)) shiftChunkOffsets(buf, c.start + c.hdr, c.start + c.size, shift);
+    else if (c.type === 'stco') { const n = buf.readUInt32BE(c.start + 12); for (let k = 0; k < n; k++) { const p = c.start + 16 + k * 4; buf.writeUInt32BE((buf.readUInt32BE(p) + shift) >>> 0, p); } }
+    else if (c.type === 'co64') { const n = buf.readUInt32BE(c.start + 12); for (let k = 0; k < n; k++) { const p = c.start + 16 + k * 8; buf.writeBigUInt64BE(buf.readBigUInt64BE(p) + BigInt(shift), p); } }
+  }
+}
+function patchMoov(moov, tag, beforeMdat) {
+  const hdr = moov.readUInt32BE(0) === 1 ? 16 : 8;
+  const kids = mp4Children(moov, hdr, moov.length).filter(c => c.type !== 'udta' && c.type !== 'meta');
+  const body = Buffer.concat([...kids.map(c => moov.subarray(c.start, c.start + c.size)), ...videoMetaBoxes(tag)]);
+  const out = mp4Box('moov', body);
+  if (beforeMdat) shiftChunkOffsets(out, 8, out.length, out.length - moov.length);
+  return out;
+}
+// يمرر الفيديو قطعة قطعة، ويبدّل moov بنسخة فيها اسم الحساب
+async function streamTaggedVideo(src, tag, res) {
+  const r = await fetch(src, { headers: { 'User-Agent': UA_IPHONE, 'Accept': '*/*' }, redirect: 'follow', signal: AbortSignal.timeout(55000) });
+  if (!r.ok || !r.body) return false;
+  const reader = r.body.getReader();
+  let buf = Buffer.alloc(0), done = false, started = false, seenMdat = false;
+  const pull = async () => { const { value, done: d } = await reader.read(); if (d) done = true; else buf = buf.length ? Buffer.concat([buf, Buffer.from(value)]) : Buffer.from(value); };
+  const need = async n => { while (buf.length < n && !done) await pull(); return buf.length >= n; };
+  const write = b => new Promise(ok => { if (res.write(b)) ok(); else res.once('drain', ok); });
+  const begin = () => { if (started) return; started = true; res.statusCode = 200; res.setHeader('Content-Type', 'video/mp4'); res.setHeader('Content-Disposition', 'inline; filename="' + tag.replace(/[^\w.@-]/g, '') + '.mp4"'); res.setHeader('Cache-Control', 'public, max-age=86400'); };
+  const passRest = async () => { if (buf.length) { await write(buf); buf = Buffer.alloc(0); } while (!done) { await pull(); if (buf.length) { await write(buf); buf = Buffer.alloc(0); } } };
+  while (true) {
+    if (!(await need(8))) { if (buf.length) { begin(); await write(buf); } break; }
+    let size = buf.readUInt32BE(0); const type = buf.toString('latin1', 4, 8); let hdr = 8;
+    if (size === 1) { await need(16); size = Number(buf.readBigUInt64BE(8)); hdr = 16; }
+    if (!/^[\x20-\x7e\xa9]{4}$/.test(type) || (size !== 0 && size < hdr) || type === 'moof') { begin(); await passRest(); break; }
+    if (type === 'moov') {
+      if (!(await need(size))) { begin(); await passRest(); break; }
+      const moov = buf.subarray(0, size); buf = buf.subarray(size);
+      let out; try { out = patchMoov(Buffer.from(moov), tag, !seenMdat); } catch (e) { out = moov; }
+      begin(); await write(out); continue;
+    }
+    if (type === 'mdat' || size === 0) {
+      seenMdat = true; begin();
+      if (size === 0) { await passRest(); break; }
+      let remaining = size;
+      while (remaining > 0) {
+        if (!buf.length) { if (done) break; await pull(); continue; }
+        const take = Math.min(remaining, buf.length);
+        await write(buf.subarray(0, take)); buf = buf.subarray(take); remaining -= take;
+      }
+      continue;
+    }
+    if (!(await need(size))) { begin(); await passRest(); break; }
+    begin(); await write(buf.subarray(0, size)); buf = buf.subarray(size);
+  }
+  if (!started) begin();
+  res.end();
+  return true;
+}
+
 async function grabImage(src, meta) {
   const tries = [
     { 'User-Agent': UA_IPHONE, 'Accept': 'image/avif,image/webp,image/jpeg,*/*', 'Referer': 'https://www.instagram.com/' },
@@ -966,6 +1060,20 @@ module.exports = async (req, res) => {
       res.statusCode = 200; res.setHeader('Content-Type', 'image/jpeg');
       res.setHeader('Content-Disposition', 'inline; filename="' + (acc || 'photo').replace(/[^\w.@-]/g, '') + '.jpg"');
       res.end(img); return;
+    }
+    // فيديو موسوم: /v/<الحساب>/<base64 مقسّم>.mp4
+    let vpath = '';
+    const vm = (req.url || '').split('?')[0].match(/^\/v\/(.+)$/);
+    if (vm) vpath = vm[1]; else if (q.get('vp')) vpath = q.get('vp');
+    if (vpath) {
+      const segs = decodeURIComponent(vpath).replace(/\.mp4$/, '').split('/').filter(Boolean);
+      const acc = (segs.shift() || '').replace(/^@/, '');
+      const src = Buffer.from(segs.join(''), 'base64url').toString('utf8');
+      if (!/^https?:\/\//.test(src)) fail('رابط الفيديو وصل ناقص');
+      let ok = false;
+      try { ok = await streamTaggedVideo(src, acc ? '@' + acc : '', res); } catch (e) { if (res.headersSent) { try { res.end(); } catch (_) {} return; } }
+      if (!ok && !res.headersSent) { res.statusCode = 302; res.setHeader('Location', src); res.end(); }
+      return;
     }
     let ipath = '';
     const um = (req.url || '').split('?')[0].match(/^\/i\/(.+)$/);
@@ -1236,6 +1344,11 @@ module.exports = async (req, res) => {
       const a = account.replace(/^@/, '').replace(/[^A-Za-z0-9._-]/g, '');
       const md = q.get('tag') === 'bar' ? '?mode=bar' : '';
       items = items.map(x => {
+        if (x.type === 'video' && x.url && q.get('vtag') !== '0') {
+          // الفيديو يمر على السيرفر بالتدفق ويتكتب فيه اسم الحساب (بدون إعادة ترميز)
+          const vb = Buffer.from(x.url, 'utf8').toString('base64url').match(/.{1,80}/g).join('/');
+          return { ...x, src: x.src || x.url, url: `${origin}/v/${a}/${vb}.mp4` };
+        }
         if (x.type !== 'photo') return x;
         const p = /^ig/.test(x.post || '') && /^[A-Za-z0-9_-]+$/.test(x.post.slice(2)) ? x.post.slice(2) : '';
         const n = +(((x.name || '').match(/_(\d+)\.jpg$/) || [])[1] || x.index);
@@ -1259,3 +1372,4 @@ module.exports = async (req, res) => {
   }
 };
 module.exports.resolve = resolve;
+module.exports._streamTaggedVideo = streamTaggedVideo;
