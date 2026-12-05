@@ -1299,7 +1299,7 @@ module.exports = async (req, res) => {
       if (!rm && q.get('dbg') === '1') { const h = String(html || ''); fail('تشخيص: len=' + h.length + ' title=' + ((h.match(/<title[^>]*>([^<]*)/) || [])[1] || '-') + ' reels=' + (h.indexOf('reels_media') >= 0) + ' login=' + /accounts\/login/.test(h) + ' start=' + h.slice(0, 120).replace(/\s+/g, ' ')); }
       if (!rm) fail(/login|"require_login"/.test(html || '') && !/reels_media/.test(html || '') ? 'جلسة إنستقرام في الاختصار انتهت: حدّث الكوكيز' : 'ما لقيت ستوريات بالصفحة (يمكن الحساب ما عنده ستوري الحين)');
       // u= الرابط اللي شاركته: لو فيه رقم ستوري (/stories/<user>/<id>) نعلّم عليها عشان قائمة الاختيار
-      const spk = ((q.get('u') || '').match(/\/stories\/[^/?#]+\/(\d+)/) || [])[1] || q.get('pk') || '';
+      const spk = ((q.get('u') || '').match(/\/stories\/[^/?#]+\/(\d+)/) || [])[1] || ((q.get('u') || '').match(/story_media_id=(\d+)/) || [])[1] || q.get('pk') || '';
       try { posted = parseReel({ reels_media: rm }, '', spk); } catch (e) { posted = parseReel({ reels_media: rm }, '', ''); }
       { const o = 'https://' + (req.headers && req.headers.host || 'post-five-gamma.vercel.app'); const ac = encodeURIComponent((posted.account || '').replace(/^@/, ''));
         posted.forEach(x => { x.src = x.url; if (x.type === 'photo') { x.tagurl = `${o}/api/media?tagbin=1&a=${ac}`; x.info = 'https://www.instagram.com/api/v1/media/' + String(x.id || '').replace(/^ig/, '') + '/info/'; } }); }
@@ -1335,8 +1335,12 @@ module.exports = async (req, res) => {
     const platform = /instagram/.test(raw) ? 'إنستقرام' : /snapchat/.test(raw) ? 'سناب' : /tiktok/.test(raw) ? 'تيك توك' : /(x|twitter)\.com/.test(raw) ? 'X' : 'أخرى';
     const album = account ? `${account} – ${platform}` : platform;
     if (!items || !items.length) fail('ما لقيت شي للتحميل');
+    // c= الخيار اللي اختاره من قائمة menu=1 (نص عربي): نحوله لـ sel/only
+    const cc = q.get('c') || '';
+    const cSel = /^المحددة/.test(cc) ? 'one' : cc ? 'all' : '';
+    const cOnly = /^المقاطع/.test(cc) ? 'video' : /^الصور/.test(cc) ? 'photo' : '';
     // only=video يجيب المقاطع بس، only=photo الصور بس
-    const only = q.get('only');
+    const only = q.get('only') || cOnly;
     if (only === 'video' || only === 'photo') {
       const f = items.filter(x => x.type === only);
       if (!f.length) fail(only === 'video' ? 'ما فيه مقاطع، كله صور' : 'ما فيه صور، كله مقاطع');
@@ -1350,6 +1354,17 @@ module.exports = async (req, res) => {
     const selIdx = items.findIndex(x => x.sel); // -1 إذا الرابط لحساب مو لستوري محددة
     const selected = selIdx >= 0 ? selIdx + 1 : null;
 
+    // menu=1: قائمة جاهزة للاختصار (تطلع الخيارات المفيدة بس)
+    if (q.get('menu') === '1') {
+      const v = items.filter(x => x.type === 'video').length, p = items.filter(x => x.type === 'photo').length;
+      const choices = [];
+      if (selected && total > 1) choices.push('المحددة بس');
+      choices.push(`الكل (${total})`);
+      if (v && p) { choices.push(`المقاطع بس (${v})`); choices.push(`الصور بس (${p})`); }
+      res.statusCode = 200;
+      res.end(JSON.stringify({ ok: true, count: total, selected, account, choices }));
+      return;
+    }
     // info=1: يرجّع العدد ورقم الستوري المحددة بس، عشان الاختصار يسأل وش تبي
     if (q.get('info') === '1') {
       res.statusCode = 200;
@@ -1359,7 +1374,7 @@ module.exports = async (req, res) => {
     }
 
     // sel: one | all | toend | next (&n=) | range (&from=&to=)
-    const sel = q.get('sel') || (selected ? 'one' : 'all');
+    const sel = q.get('sel') || cSel || (selected ? 'one' : 'all');
     const num = (k, d) => { const v = parseInt(q.get(k), 10); return Number.isFinite(v) ? v : d; };
     const need = () => { if (!selected) fail('الرابط ما فيه ستوري محددة. اختر «الكل» أو «مخصص»'); };
     let a = 1, b = total;
