@@ -803,6 +803,23 @@ async function ttStories(username, storyId, origin, quiet) {
   return tag(items, username);
 }
 
+// تيك توك: بلاي لست (mix) — /api/mix/item_list/ يشتغل بدون توقيع
+async function ttPlaylist(username, mixId, origin) {
+  const list = []; const seen = new Set(); let cursor = '0';
+  for (let page = 0; page < 25; page++) {
+    const { json } = await getJSON(`https://www.tiktok.com/api/mix/item_list/?aid=1988&app_name=tiktok_web&device_platform=web_pc&mixId=${mixId}&count=30&cursor=${cursor}`, { headers: { 'User-Agent': UA_WEB, 'Referer': 'https://www.tiktok.com/@' + username } });
+    const arr = (json && json.itemList) || [];
+    for (const it of arr) if (it && it.id && !seen.has(String(it.id))) { seen.add(String(it.id)); list.push({ raw: it, id: String(it.id) }); }
+    if (!json || !json.hasMore || !arr.length || String(json.cursor) === cursor) break;
+    cursor = String(json.cursor);
+  }
+  if (!list.length) fail('ما قدرت أجيب البلاي لست (يمكن انحذفت أو خاصة)');
+  let items = [];
+  list.forEach(it => { items = items.concat(ttMediaFromItem(it, (it.raw.author && it.raw.author.uniqueId) || username, origin)); });
+  items = items.filter(x => x.url);
+  return tag(items, username);
+}
+
 // تيك توك: بدون علامة مائية وبأعلى جودة عن طريق tikwm
 async function ttPost(link) {
   const { json } = await getJSON('https://www.tikwm.com/api/?hd=1&url=' + encodeURIComponent(link), { headers: { 'User-Agent': UA_WEB } });
@@ -1129,6 +1146,10 @@ async function resolve(raw, mode, opt = {}) {
       return ttStories(user, '', opt.origin);
     }
     if (parts[1] === 'story' && parts[2]) return ttStories(user, parts[2], opt.origin);
+    if (user && parts[1] === 'playlist' && parts[2]) {
+      const mid = (decodeURIComponent(parts[2]).match(/(\d{10,})$/) || [])[1];
+      if (mid) return ttPlaylist(user, mid, opt.origin);
+    }
     // رابط /photo/<id> أو /video/<id>: لو هو ستوري، نرجّع كل ستوريات الحساب والمحددة عليها علامة
     if (user && (parts[1] === 'photo' || parts[1] === 'video') && parts[2] && opt.kind !== 'post') {
       try { const st = await ttStories(user, parts[2], opt.origin, true); if (st) return st; } catch (e) { /* نكمل كبوست عادي */ }
