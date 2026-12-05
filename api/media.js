@@ -404,6 +404,20 @@ function snapFromRsc(un, username, link) {
     if (!url || seen.has(url)) return; seen.add(url);
     items.push({ url, type, name: `snap_${username}_${kind}_${items.length + 1}.${type === 'video' ? 'mp4' : 'jpg'}`, id: 'sn' + (id || url.split('?')[0].slice(-40)), thumb: thumb || (type === 'photo' ? url : ''), kind, sel: !!(id && link && link.includes(id)) });
   };
+  // الشكل الجديد: "playback":{"kind":"story","sequence":{"items":[{"kind":"video","id":"…","src":"…"}…]}
+  const blocks = [...un.matchAll(/"playback":\{"kind":"story","sequence":\{"items":\[/g)].map(m => m.index);
+  const groups = { story: [], highlight: [] };
+  blocks.forEach((start, bi) => {
+    const end = Math.min(bi + 1 < blocks.length ? blocks[bi + 1] : un.length, start + 60000);
+    const seg = un.slice(start, end);
+    // الستوري الحالية داخل "entry":{…,"href":"/@user/<id>"} قبلها مباشرة؛ الهايلايت رابطه فيه /highlight/ بعدها
+    const before = un.slice(Math.max(0, start - 600), start);
+    const isEntry = /"entry":\{[^{}]*"href":"\/@[^"/]+\/[^"/]+"[^{}]*$/.test(before);
+    const after = un.slice(start, Math.min(un.length, start + 20000));
+    const kind = isEntry ? 'story' : (/"href":"\/@[^"]+\/highlight\//.test(after) ? 'highlight' : 'story');
+    for (const m of seg.matchAll(/\{"kind":"(video|image)","id":"([^"]+)","src":"(https:[^"]+)"/g)) groups[kind].push([m[1], m[2], m[3]]);
+  });
+  for (const k of ['story', 'highlight']) for (const [t, id, src] of groups[k]) add(src, t === 'video' ? 'video' : 'photo', k, id, t === 'image' ? src : '');
   // ستوري بالشكل القديم لو ظهرت داخل الصفحة
   for (const m of un.matchAll(/"snapId":\{"value":"([^"]+)"\}[^{}]*?"snapMediaType":(\d)[^{}]*?"snapUrls":\{"mediaUrl":"([^"]+)"(?:,"mediaPreviewUrl":\{"value":"([^"]+)"\})?/g)) add(m[3], m[2] === '1' ? 'video' : 'photo', 'story', m[1], m[4]);
   // سبوتلايت
@@ -439,8 +453,8 @@ async function snapStories(username, avatarFallback = true, link = '') {
   const pp = await snapPage(username);
   if (pp._rsc) {
     const all = snapFromRsc(pp._rsc, username, link);
-    const stories = all.filter(x => x.kind === 'story');
-    const pick = stories.length ? stories : all;
+    // الترتيب: الستوري الحالية، ثم الهايلايتس، ثم السبوتلايت (نفس الشكل القديم)
+    const pick = all;
     if (pick.length) return tag(pick, username);
     if (avatarFallback) { const a = snapAvatarFrom(pp); if (a.length) return tag(a, username); }
     fail('ما فيه ستوريات عامة حالياً عند حساب السناب هذا');
@@ -1009,7 +1023,7 @@ module.exports = async (req, res) => {
       const iv = un.indexOf('"videoUrl"'); out.aroundVideo = iv < 0 ? '' : un.slice(Math.max(0, iv - 500), iv + 300).replace(/\s+/g, ' ');
       const ic = un.indexOf('"contentUrl"'); out.aroundContent = ic < 0 ? '' : un.slice(Math.max(0, ic - 400), ic + 200).replace(/\s+/g, ' ');
       { const ctx = []; let f = 0; for (let k = 0; k < 4; k++) { const i = un.indexOf('"story"', f); if (i < 0) break; ctx.push(un.slice(Math.max(0, i - 220), i + 220).replace(/\s+/g, ' ')); f = i + 500; } out.storyCtx = ctx; }
-      out.parsed = (() => { const a = snapFromRsc(snapUnescape(text), user, ''); return { total: a.length, story: a.filter(x => x.kind === 'story').length, spotlight: a.filter(x => x.kind === 'spotlight').length }; })();
+      out.parsed = (() => { const a = snapFromRsc(snapUnescape(text), user, ''); return { total: a.length, story: a.filter(x => x.kind === 'story').length, highlight: a.filter(x => x.kind === 'highlight').length, spotlight: a.filter(x => x.kind === 'spotlight').length, first: a.slice(0, 2).map(x => x.kind + ' ' + x.type + ' ' + x.url.slice(0, 60)) }; })();
       for (const w of ['story', 'Story', 'highlight', 'Highlight', 'spotlight', 'Spotlight']) out['u_' + w] = (un.match(new RegExp('"' + w + '\\w*"', 'g')) || []).slice(0, 8);
       for (const w of ['snapMediaType', 'mediaType', 'snapUrls', 'mediaPreviewUrl', 'snapIndex', 'storyId', 'curatedHighlights', 'spotlightHighlights', 'publicProfileInfo', 'snaps']) out['c_' + w] = (text.match(new RegExp(w, 'g')) || []).length;
       res.end(JSON.stringify(out, null, 1)); return;
