@@ -1297,9 +1297,10 @@ module.exports = async (req, res) => {
     // الجوال يجيب الستوريات من إنستقرام بنفسه ويرسل الرد هنا (POST) عشان نرتبه
     let posted = null;
     if (req.method === 'POST' && q.get('igpage') === '1') {
-      let html = req.body;
-      if (html == null || (typeof html === 'object' && !Buffer.isBuffer(html))) { const chunks = []; for await (const c of req) chunks.push(c); html = chunks.length ? Buffer.concat(chunks).toString('utf8') : (typeof req.body === 'object' ? JSON.stringify(req.body) : ''); }
-      if (Buffer.isBuffer(html)) html = html.toString('utf8');
+      // نقرأ الجسم خام بدون req.body (لأن Vercel يحاول يحوله JSON ويطيح)
+      let html = '';
+      { const chunks = []; for await (const c of req) chunks.push(c); html = Buffer.concat(chunks).toString('utf8'); }
+      if (!html) { try { const b = req.body; html = Buffer.isBuffer(b) ? b.toString('utf8') : (typeof b === 'string' ? b : JSON.stringify(b || '')); } catch (e) {} }
       const rm = igReelsFromHtml(String(html || ''));
       if (!rm) fail(/login|"require_login"/.test(html || '') && !/reels_media/.test(html || '') ? 'جلسة إنستقرام في الاختصار انتهت: حدّث الكوكيز' : 'ما لقيت ستوريات بالصفحة (يمكن الحساب ما عنده ستوري الحين)');
       posted = parseReel({ reels_media: rm }, '', '');
