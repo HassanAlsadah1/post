@@ -1178,6 +1178,12 @@ module.exports = async (req, res) => {
       res.statusCode = 200; res.end(JSON.stringify({ status, len: text.length, id, idx, ctx: idx.slice(0, 4).map(k => un.slice(Math.max(0, k - 300), k + 500)),
         vids: (un.match(/"videoUrl":"[^"]{0,90}/g) || []).length, raw: (un.match(/"rawSnapId":"[^"]+"/g) || []).slice(0, 3), mp4: (un.match(/https:[^"]{0,60}\.mp4/g) || []).length, contentUrl: (un.match(/"contentUrl":"[^"]{0,120}/g) || []).slice(0, 2) }, null, 1)); return;
     }
+    if (q.get('debug') === 'spot2') {
+      const link = await expand(q.get('u') || ''); const { text } = await getHTML(link, UA_IPHONE);
+      const un = snapUnescape(text); const id = (link.match(/\/spotlight\/([^/?#]+)/) || [])[1] || '';
+      const k = un.indexOf('"rawSnapId":"' + id + '"');
+      res.statusCode = 200; res.end(JSON.stringify({ k, ctx: k < 0 ? '' : un.slice(Math.max(0, k - 1500), k + 2500), urls: [...new Set((un.match(/https:\/\/[a-z0-9.-]*sc-cdn\.net\/[^"\s]{0,160}/g) || []))].slice(0, 15) }, null, 1)); return;
+    }
     if (q.get('debug') === 'expand') { res.statusCode = 200; res.end(JSON.stringify({ url: await expand(q.get('u') || '') })); return; }
     if (q.get('debug') === 'snap') {
       const user = (q.get('user') || 'snapchat').replace(/^@/, '');
