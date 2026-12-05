@@ -769,7 +769,7 @@ function ttMediaFromItem(it, username, origin) {
   // فيديو: نحمّله وقت الطلب عن طريق tikwm (أعلى جودة بدون علامة)
   const page = `https://www.tiktok.com/@${username}/video/${id}`;
   const cover = (r.video && (r.video.cover || r.video.originCover)) || '';
-  return [{ url: `${origin}/api/media?redirect=1&url=${encodeURIComponent(page)}`, type: 'video', name: `tt_${id}.mp4`, id: 'tt' + id, thumb: cover, post: 'tt' + id }];
+  return [{ url: `${origin}/api/media?redirect=1&kind=post&url=${encodeURIComponent(page)}`, type: 'video', name: `tt_${id}.mp4`, id: 'tt' + id, thumb: cover, post: 'tt' + id }];
 }
 async function ttStories(username, storyId, origin, quiet) {
   const { data } = await ttUniversal(username);
@@ -833,7 +833,7 @@ async function ttAllPosts(username, max, origin) {
         v.images.forEach((x, i) => out.push({ url: fix(x), type: 'photo', name: `tt_${id}_${i + 1}.jpg`, id: `tt${id}_${i}`, thumb: fix(x), post: 'tt' + id }));
       } else {
         const page = `https://www.tiktok.com/@${username}/video/${id}`;
-        out.push({ url: `${origin}/api/media?redirect=1&url=${encodeURIComponent(page)}`, type: 'video', name: `tt_${id}.mp4`, id: 'tt' + id, thumb: fix(v.cover || v.origin_cover), post: 'tt' + id });
+        out.push({ url: `${origin}/api/media?redirect=1&kind=post&url=${encodeURIComponent(page)}`, type: 'video', name: `tt_${id}.mp4`, id: 'tt' + id, thumb: fix(v.cover || v.origin_cover), post: 'tt' + id });
       }
     }
     if (!d.hasMore) break;
