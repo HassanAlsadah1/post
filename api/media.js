@@ -407,16 +407,23 @@ function snapFromRsc(un, username, link) {
   // الشكل الجديد: "playback":{"kind":"story","sequence":{"items":[{"kind":"video","id":"…","src":"…"}…]}
   const blocks = [...un.matchAll(/"playback":\{"kind":"story","sequence":\{"items":\[/g)].map(m => m.index);
   const groups = { story: [], highlight: [] };
+  const blockLists = []; let entryFound = false;
   blocks.forEach((start, bi) => {
     const end = Math.min(bi + 1 < blocks.length ? blocks[bi + 1] : un.length, start + 60000);
     const seg = un.slice(start, end);
     // الستوري الحالية داخل "entry":{…,"href":"/@user/<id>"} قبلها مباشرة؛ الهايلايت رابطه فيه /highlight/ بعدها
     const before = un.slice(Math.max(0, start - 600), start);
     const isEntry = /"entry":\{[^{}]*"href":"\/@[^"/]+\/[^"/]+"[^{}]*$/.test(before);
-    const after = un.slice(start, Math.min(un.length, start + 20000));
-    const kind = isEntry ? 'story' : (/"href":"\/@[^"]+\/highlight\//.test(after) ? 'highlight' : 'story');
-    for (const m of seg.matchAll(/\{"kind":"(video|image)","id":"([^"]+)","src":"(https:[^"]+)"/g)) groups[kind].push([m[1], m[2], m[3]]);
+    // الستوري الحالية = البلوك اللي داخل "entry" بس؛ أي شي ثاني هايلايت
+    const kind = isEntry ? 'story' : 'highlight';
+    entryFound = entryFound || isEntry;
+    const list = [];
+    for (const m of seg.matchAll(/\{"kind":"(video|image)","id":"([^"]+)","src":"(https:[^"]+)"/g)) list.push([m[1], m[2], m[3]]);
+    blockLists.push([kind, list]);
   });
+  // احتياط: لو ما لقينا entry، أول بلوك هو الستوري الحالية
+  if (!entryFound && blockLists.length) blockLists[0][0] = 'story';
+  for (const [k, list] of blockLists) for (const it of list) groups[k].push(it);
   for (const k of ['story', 'highlight']) for (const [t, id, src] of groups[k]) add(src, t === 'video' ? 'video' : 'photo', k, id, t === 'image' ? src : '');
   // ستوري بالشكل القديم لو ظهرت داخل الصفحة
   for (const m of un.matchAll(/"snapId":\{"value":"([^"]+)"\}[^{}]*?"snapMediaType":(\d)[^{}]*?"snapUrls":\{"mediaUrl":"([^"]+)"(?:,"mediaPreviewUrl":\{"value":"([^"]+)"\})?/g)) add(m[3], m[2] === '1' ? 'video' : 'photo', 'story', m[1], m[4]);
@@ -449,12 +456,15 @@ function snapAvatarFrom(pp) {
   const url = info.profilePictureUrl || info.squareHeroImageUrl || (info.bitmoji3d && info.bitmoji3d.avatarImage && info.bitmoji3d.avatarImage.url);
   return url ? [{ url, type: 'photo', name: 'snap_profile.jpg' }] : [];
 }
-async function snapStories(username, avatarFallback = true, link = '') {
+async function snapStories(username, avatarFallback = true, link = '', kind = '') {
   const pp = await snapPage(username);
   if (pp._rsc) {
     const all = snapFromRsc(pp._rsc, username, link);
-    // الترتيب: الستوري الحالية، ثم الهايلايتس، ثم السبوتلايت (نفس الشكل القديم)
-    const pick = all;
+    // رابط الحساب = الستوري الحالية بس. الهايلايت/السبوتلايت لو الرابط لها أو طلبتها
+    const want = kind || (/\/highlight\//.test(link) ? 'highlight' : /\/spotlight/.test(link) ? 'spotlight' : 'story');
+    let pick = all.filter(x => x.kind === want);
+    if (!pick.length && want === 'story') pick = all.filter(x => x.kind === 'highlight');
+    if (!pick.length) pick = all;
     if (pick.length) return tag(pick, username);
     if (avatarFallback) { const a = snapAvatarFrom(pp); if (a.length) return tag(a, username); }
     fail('ما فيه ستوريات عامة حالياً عند حساب السناب هذا');
@@ -916,7 +926,7 @@ async function resolve(raw, mode, opt = {}) {
       if (process.env.COBALT_URL) return viaCobalt(link);
       return snapSpotlight(link);
     }
-    if (user) return avatar ? snapAvatar(user) : snapStories(user, true, link);
+    if (user) return avatar ? snapAvatar(user) : snapStories(user, true, link, opt.kind === 'highlights' || opt.kind === 'highlight' ? 'highlight' : opt.kind === 'spotlight' ? 'spotlight' : '');
   }
   if (/(^|\.)(x|twitter|fxtwitter|vxtwitter|fixupx)\.com$/.test(host)) {
     if (parts[1] === 'status' && !avatar) return xPost(parts[2]);
