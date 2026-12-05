@@ -535,6 +535,16 @@ async function snapStories(username, avatarFallback = true, link = '', kind = ''
 }
 async function snapSpotlight(link) {
   const { text } = await getHTML(link, UA_IPHONE);
+  // صفحة المقطع نفسها فيها rawSnapId + videoUrl؛ نختار اللي رقمه في الرابط
+  {
+    const un = snapUnescape(text); const id = (link.match(/\/spotlight\/([^/?#]+)/) || [])[1] || '';
+    const user = (link.match(/\/@([^/?#]+)/) || [])[1] || 'snap';
+    const all = snapFromRsc(un, user, link).filter(x => x.kind === 'spotlight');
+    const one = (id && all.find(x => x.sel)) || (!id && all[0]);
+    if (one) { const { sel: _s, ...x } = one; return [x]; }
+    const cu = un.match(/"contentUrl":"(https:[^"]+)"/);
+    if (cu) return [{ url: cu[1].replace(/\\u0026/g, '&'), type: 'video', name: 'snap_spotlight.mp4' }];
+  }
   const vids = [...new Set([...text.matchAll(/"(?:mediaUrl|contentUrl)":"(https:[^"]+?\.mp4[^"]*)"/g)].map(m => m[1].replace(/\\u0026/g, '&')))];
   if (!vids.length) fail('ما قدرت أجيب مقطع السبوتلايت');
   return [{ url: vids[0], type: 'video', name: 'snap_spotlight.mp4' }];
