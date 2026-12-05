@@ -971,6 +971,17 @@ module.exports = async (req, res) => {
       const snips = []; let from = 0;
       for (let k = 0; k < 4; k++) { const i = text.indexOf('sc-cdn.net', from); if (i < 0) break; snips.push(text.slice(Math.max(0, i - 260), i + 120).replace(/\s+/g, ' ')); from = i + 4000; }
       out.snips = snips;
+      // نفك الهروب ونشوف كل رابط فيديو/صورة تحت أي قائمة
+      const un = text.replace(/\\\\"/g, '"').replace(/\\"/g, '"');
+      const listOf = (idx) => { const back = un.slice(Math.max(0, idx - 6000), idx); const all = [...back.matchAll(/"(\w+)":\[/g)]; return all.length ? all[all.length - 1][1] : '?'; };
+      const lists = {};
+      for (const key of ['videoUrl', 'contentUrl', 'mediaUrl', 'thumbnailUrl']) {
+        for (const m of un.matchAll(new RegExp('"' + key + '":"(https:[^"]+)', 'g'))) { const l = key + '@' + listOf(m.index); lists[l] = (lists[l] || 0) + 1; }
+      }
+      out.lists = lists;
+      const iv = un.indexOf('"videoUrl"'); out.aroundVideo = iv < 0 ? '' : un.slice(Math.max(0, iv - 500), iv + 300).replace(/\s+/g, ' ');
+      const ic = un.indexOf('"contentUrl"'); out.aroundContent = ic < 0 ? '' : un.slice(Math.max(0, ic - 400), ic + 200).replace(/\s+/g, ' ');
+      for (const w of ['story', 'Story', 'highlight', 'Highlight', 'spotlight', 'Spotlight']) out['u_' + w] = (un.match(new RegExp('"' + w + '\\w*"', 'g')) || []).slice(0, 8);
       for (const w of ['snapMediaType', 'mediaType', 'snapUrls', 'mediaPreviewUrl', 'snapIndex', 'storyId', 'curatedHighlights', 'spotlightHighlights', 'publicProfileInfo', 'snaps']) out['c_' + w] = (text.match(new RegExp(w, 'g')) || []).length;
       res.end(JSON.stringify(out, null, 1)); return;
     }
