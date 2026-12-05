@@ -234,6 +234,29 @@ function igReelsFromHtml(html) {
   }
 }
 
+// الهايلايت: الصفحة فيها "xdt_api__v1__feed__reels_media__connection":{"edges":[{"node":{…items}}]}
+function igReelsFromHtmlAny(html) {
+  const a = igReelsFromHtml(html); if (a) return a;
+  const key = '"xdt_api__v1__feed__reels_media__connection":';
+  let from = 0;
+  while (true) {
+    const k = html.indexOf(key, from); if (k < 0) return null;
+    let i = k + key.length; while (html[i] === ' ') i++;
+    let depth = 0, inStr = false, esc = false, j = i;
+    for (; j < html.length; j++) {
+      const c = html[j];
+      if (inStr) { if (esc) esc = false; else if (c === '\\') esc = true; else if (c === '"') inStr = false; continue; }
+      if (c === '"') inStr = true; else if (c === '{') depth++; else if (c === '}') { if (--depth === 0) break; }
+    }
+    try {
+      const o = JSON.parse(html.slice(i, j + 1));
+      const nodes = ((o && o.edges) || []).map(e => e && e.node).filter(n => n && (n.items || []).length);
+      if (nodes.length) return nodes;
+    } catch (e) {}
+    from = j;
+  }
+}
+
 function parseReel(json, reelId, onlyPk) {
   if (!json || json.message === 'login_required' || json.require_login) fail('جلسة إنستقرام في الاختصار انتهت: سجّل دخول من جديد وحدّث القيمة');
   let reel = (json.reels && (json.reels[reelId] || Object.values(json.reels)[0])) || (json.reels_media && json.reels_media[0]);
@@ -1387,10 +1410,12 @@ module.exports = async (req, res) => {
       let html = '';
       { const chunks = []; for await (const c of req) chunks.push(c); html = Buffer.concat(chunks).toString('utf8'); }
       if (!html) { try { const b = req.body; html = Buffer.isBuffer(b) ? b.toString('utf8') : (typeof b === 'string' ? b : JSON.stringify(b || '')); } catch (e) {} }
-      const rm = igReelsFromHtml(String(html || ''));
+      const rm = igReelsFromHtmlAny(String(html || ''));
       if (!rm && q.get('dbg') === '1') { const h = String(html || ''); fail('تشخيص: len=' + h.length + ' title=' + ((h.match(/<title[^>]*>([^<]*)/) || [])[1] || '-') + ' reels=' + (h.indexOf('reels_media') >= 0) + ' login=' + /accounts\/login/.test(h) + ' start=' + h.slice(0, 120).replace(/\s+/g, ' ')); }
       if (!rm) fail(/login|"require_login"/.test(html || '') && !/reels_media/.test(html || '') ? 'جلسة إنستقرام في الاختصار انتهت: حدّث الكوكيز' : 'ما لقيت ستوريات بالصفحة (يمكن الحساب ما عنده ستوري الحين)');
-      posted = parseReel({ reels_media: rm }, '', '');
+      // u= الرابط اللي شاركته: لو فيه رقم ستوري (/stories/<user>/<id>) نعلّم عليها عشان قائمة الاختيار
+      const spk = ((q.get('u') || '').match(/\/stories\/[^/?#]+\/(\d+)/) || [])[1] || q.get('pk') || '';
+      try { posted = parseReel({ reels_media: rm }, '', spk); } catch (e) { posted = parseReel({ reels_media: rm }, '', ''); }
       { const o = 'https://' + (req.headers && req.headers.host || 'post-five-gamma.vercel.app'); const ac = encodeURIComponent((posted.account || '').replace(/^@/, ''));
         posted.forEach(x => { x.src = x.url; if (x.type === 'photo') { x.tagurl = `${o}/api/media?tagbin=1&a=${ac}`; x.info = 'https://www.instagram.com/api/v1/media/' + String(x.id || '').replace(/^ig/, '') + '/info/'; } }); }
     }
