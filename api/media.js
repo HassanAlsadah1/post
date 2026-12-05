@@ -1079,8 +1079,16 @@ module.exports = async (req, res) => {
       let buf = Buffer.concat(chunks);
       if (!buf.length && req.body) buf = Buffer.isBuffer(req.body) ? req.body : Buffer.from(req.body);
       const acc = (q.get('a') || '').replace(/^@/, '');
-      const img = await tagBuffer(buf, acc ? '@' + acc : '', '');
-      res.statusCode = 200; res.setHeader('Content-Type', 'image/jpeg');
+      let img, ct = 'image/jpeg';
+      try { img = await tagBuffer(buf, acc ? '@' + acc : '', ''); }
+      catch (e) {
+        // ما قدرنا نفك الصورة: نرجعها مثل ما هي عشان تنحفظ على الأقل
+        console.log('tagbin fail', e.message, 'len', buf.length, 'head', buf.slice(0, 16).toString('hex'), JSON.stringify(buf.slice(0, 40).toString('latin1')));
+        img = buf; const h = buf.slice(0, 12).toString('latin1');
+        ct = /ftypavif/.test(h) ? 'image/avif' : /ftyphei|ftypmif/.test(h) ? 'image/heic' : /^RIFF/.test(h) ? 'image/webp' : /^\x89PNG/.test(h) ? 'image/png' : 'application/octet-stream';
+        res.setHeader('X-Tag-Error', encodeURIComponent(e.message));
+      }
+      res.statusCode = 200; res.setHeader('Content-Type', ct);
       res.setHeader('Content-Disposition', 'inline; filename="' + (acc || 'photo').replace(/[^\w.@-]/g, '') + '.jpg"');
       res.end(img); return;
     }
