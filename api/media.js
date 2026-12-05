@@ -1159,6 +1159,7 @@ module.exports = async (req, res) => {
       res.end(img); return;
     }
     // فحص رد Apify من آخر تشغيل (ما يكلّف شي): /api/media?debug=apify
+    if (q.get('debug') === 'expand') { res.statusCode = 200; res.end(JSON.stringify({ url: await expand(q.get('u') || '') })); return; }
     if (q.get('debug') === 'snap') {
       const user = (q.get('user') || 'snapchat').replace(/^@/, '');
       const { status, text } = await getHTML('https://www.snapchat.com/@' + user, UA_IPHONE, { 'Accept': 'text/html' });
