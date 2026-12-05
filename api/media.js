@@ -748,20 +748,35 @@ function ttMediaFromItem(it, username, origin) {
   const cover = (r.video && (r.video.cover || r.video.originCover)) || '';
   return [{ url: `${origin}/api/media?redirect=1&url=${encodeURIComponent(page)}`, type: 'video', name: `tt_${id}.mp4`, id: 'tt' + id, thumb: cover, post: 'tt' + id }];
 }
-async function ttStories(username, storyId, origin) {
+async function ttStories(username, storyId, origin, quiet) {
   const { data } = await ttUniversal(username);
-  if (!data) fail('ما قدرت أقرأ صفحة حساب تيك توك');
+  if (!data) { if (quiet) return null; fail('ما قدرت أقرأ صفحة حساب تيك توك'); }
   const scope = data.__DEFAULT_SCOPE__ || {};
-  let found = collectStories(scope);
-  // نفضّل اللي محدد إنها ستوري؛ وإذا ما فيه علامة واضحة ناخذ الكل
-  const stories = found.filter(x => x.isStory);
-  const list = stories.length ? stories : found;
-  if (!list.length) fail('ما فيه ستوريات ظاهرة لهالحساب (أو خاص). جرّب حساب ثاني عنده دائرة ستوري');
+  const u = (((scope['webapp.user-detail'] || {}).userInfo || {}).user) || {};
+  let list = [];
+  // الستوريات: /api/story/item_list/ يشتغل بدون توقيع ولا كوكيز إذا أرسلنا authorId (رقم الحساب)
+  if (u.id) {
+    const seen = new Set(); let cursor = '0';
+    for (let page = 0; page < 10; page++) {
+      const { json } = await getJSON(`https://www.tiktok.com/api/story/item_list/?aid=1988&app_name=tiktok_web&device_platform=web_pc&authorId=${u.id}&count=20&loadBackward=false&cursor=${cursor}`, { headers: { 'User-Agent': UA_WEB, 'Referer': 'https://www.tiktok.com/@' + username } });
+      const arr = (json && json.itemList) || [];
+      for (const it of arr) if (it && it.id && !seen.has(String(it.id))) { seen.add(String(it.id)); list.push({ raw: it, id: String(it.id), isStory: true }); }
+      if (!json || !json.HasMoreAfter || !arr.length || !json.MaxCursor || json.MaxCursor === cursor) break;
+      cursor = String(json.MaxCursor);
+    }
+  }
+  if (!list.length) {
+    // احتياط: أي ستوري ظاهرة داخل صفحة الحساب
+    const found = collectStories(scope); const st = found.filter(x => x.isStory);
+    list = st.length ? st : [];
+  }
+  if (!list.length) { if (quiet) return null; fail('ما فيه ستوريات حالياً عند هالحساب (أو الحساب خاص)'); }
+  if (quiet && storyId && !list.some(x => x.id === String(storyId))) return null;
   let items = [];
   list.forEach(it => { items = items.concat(ttMediaFromItem(it, username, origin)); });
   items = items.filter(x => x.url);
-  if (storyId) items.forEach(x => { if (String(x.post) === 'tt' + storyId || x.id.includes(storyId)) x.sel = true; });
-  if (!items.length) fail('لقيت الستوريات بس ما طلعت روابط التحميل');
+  if (storyId) items.forEach(x => { if (String(x.post) === 'tt' + storyId || String(x.id).includes(storyId)) x.sel = true; });
+  if (!items.length) { if (quiet) return null; fail('لقيت الستوريات بس ما طلعت روابط التحميل'); }
   return tag(items, username);
 }
 
@@ -1091,6 +1106,10 @@ async function resolve(raw, mode, opt = {}) {
       return ttStories(user, '', opt.origin);
     }
     if (parts[1] === 'story' && parts[2]) return ttStories(user, parts[2], opt.origin);
+    // رابط /photo/<id> أو /video/<id>: لو هو ستوري، نرجّع كل ستوريات الحساب والمحددة عليها علامة
+    if (user && (parts[1] === 'photo' || parts[1] === 'video') && parts[2] && opt.kind !== 'post') {
+      try { const st = await ttStories(user, parts[2], opt.origin, true); if (st) return st; } catch (e) { /* نكمل كبوست عادي */ }
+    }
     return ttPost(link);
   }
   if (avatar) fail('صورة البروفايل متاحة لـ X وإنستقرام وسناب وتيك توك');
