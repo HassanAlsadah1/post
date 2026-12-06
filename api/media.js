@@ -687,8 +687,16 @@ async function igPost(code, imgIndex) {
   }
   // بدون جلسة: البيانات المخفية في صفحة العرض
   const { text } = await getHTML(`https://www.instagram.com/p/${code}/embed/captioned/`, UA_IPHONE);
+  const got = igEmbedItems(text, code, imgIndex);
+  if (got) return got;
+  if (process.env.COBALT_URL) return viaCobalt('https://www.instagram.com/p/' + code + '/');
+  fail('إنستقرام ما أعطى البوست. أضف IG_SESSIONID في Vercel عشان يصير ثابت');
+}
+// يقرأ البوست من صفحة العرض (embed): السيرفر يجيبها، أو الجوال يجيبها ويرسلها (igembed=1)
+function igEmbedItems(text, code, imgIndex) {
+  const mark = arr => { if (imgIndex && arr[imgIndex - 1]) arr[imgIndex - 1].sel = true; return arr; };
   // الصفحة فيها JSON مهرّب أكثر من مرة أحياناً: نشيل كل الهروب قبل " و / عشان نلقى video_url
-  const u = text.replace(/\\+(["\/])/g, '$1').replace(/\\+u0026/g, '&');
+  const u = String(text || '').replace(/\\+(["\/])/g, '$1').replace(/\\+u0026/g, '&').replace(/\\+u0025/g, '%');
   const V = '((?:[^"\\\\]|\\\\.)*)';
   const js = v => { try { return JSON.parse('"' + v + '"'); } catch (e) { return v; } };
   // كل صورة/مقطع في البوست: نمر على display_url بالترتيب، وإذا الجزء حقه فيه video_url يكون مقطع
@@ -718,8 +726,7 @@ async function igPost(code, imgIndex) {
   items.forEach((x, i) => { x.id = 'ig' + code + '_' + i; });
   const ow = u.match(/"owner":\{[^{}]*?"username":"([^"]+)"/);
   if (items.length) return tag(mark(items), ow && ow[1]);
-  if (process.env.COBALT_URL) return viaCobalt('https://www.instagram.com/p/' + code + '/');
-  fail('إنستقرام ما أعطى البوست. أضف IG_SESSIONID في Vercel عشان يصير ثابت');
+  return null;
 }
 
 // تيك توك: نقرأ صفحة الحساب العامة ونطلّع الستوريات منها (بدون تسجيل دخول)
@@ -1164,6 +1171,7 @@ async function resolve(raw, mode, opt = {}) {
 module.exports = async (req, res) => {
   const q = new URL(req.url, 'http://localhost').searchParams;
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Cache-Control', 'no-store');
   try {
     // رابط الصورة الموسومة صار مسار بدون ? و & و % :  /i/<الحساب>/<base64>.jpg
@@ -1303,6 +1311,17 @@ module.exports = async (req, res) => {
       try { posted = parseReel({ reels_media: rm }, '', spk); } catch (e) { posted = parseReel({ reels_media: rm }, '', ''); }
       { const o = 'https://' + (req.headers && req.headers.host || 'post-five-gamma.vercel.app'); const ac = encodeURIComponent((posted.account || '').replace(/^@/, ''));
         posted.forEach(x => { x.src = x.url; if (x.type === 'photo') { x.tagurl = `${o}/api/media?tagbin=1&a=${ac}`; x.info = 'https://www.instagram.com/api/v1/media/' + String(x.id || '').replace(/^ig/, '') + '/info/'; } }); }
+    }
+    // الجوال يجيب صفحة العرض حق البوست بنفسه (إنستقرام يرفض سيرفرات Vercel) ويرسلها هنا
+    if (req.method === 'POST' && q.get('igembed') === '1') {
+      let html = '';
+      { const chunks = []; for await (const c of req) chunks.push(c); html = Buffer.concat(chunks).toString('utf8'); }
+      const lk = q.get('u') || '';
+      const pm = lk.match(/instagram\.com\/(?:[^/?#]+\/)?(?:p|reel|reels|tv)\/([A-Za-z0-9_-]+)/);
+      if (!pm) fail('أرسل رابط البوست في u=');
+      const idx = parseInt((lk.match(/img_index=(\d+)/) || [])[1], 10) || 0;
+      posted = igEmbedItems(html, pm[1], idx);
+      if (!posted) fail(html.length < 2000 ? 'الجوال ما قدر يجيب صفحة البوست من إنستقرام' : 'إنستقرام ما أعطى البوست (يمكن خاص أو محذوف)');
     }
     if (req.method === 'POST' && q.get('igjson') === '1') {
       let body = req.body;
