@@ -689,6 +689,11 @@ async function igPost(code, imgIndex) {
   const { text } = await getHTML(`https://www.instagram.com/p/${code}/embed/captioned/`, UA_IPHONE);
   const got = igEmbedItems(text, code, imgIndex);
   if (got) return got;
+  // إنستقرام يرفض سيرفرات Vercel أحياناً: نخلي سيرفر يوتيوب (Render) يجيب الصفحة بداله
+  try {
+    const r = await fetch(`https://hassan-yt.onrender.com/igembed?code=${encodeURIComponent(code)}`, { signal: AbortSignal.timeout(25000) });
+    if (r.ok) { const got2 = igEmbedItems(await r.text(), code, imgIndex); if (got2) return got2; }
+  } catch (e) { /* نكمل */ }
   if (process.env.COBALT_URL) return viaCobalt('https://www.instagram.com/p/' + code + '/');
   fail('إنستقرام ما أعطى البوست. أضف IG_SESSIONID في Vercel عشان يصير ثابت');
 }
