@@ -1124,6 +1124,92 @@ async function tagBuffer(buf, tag, mode) {
   return tagJpeg(buf, tag, words) || buf;
 }
 
+// ---------- ZIP: السيرفر يجيب دفعة ملفات بالتوازي ويرسلها للجوال كملف واحد ----------
+const CRC_T = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
+const crc32 = b => { let c = 0xFFFFFFFF; for (let i = 0; i < b.length; i++) c = CRC_T[(c ^ b[i]) & 0xFF] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; };
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+// يكتب @الحساب داخل فيديو كامل في الذاكرة (نفس طريقة /v/ بدون إعادة ترميز)
+function tagVideoBuffer(buf, tag) {
+  const parts = []; let seenMdat = false;
+  for (const c of mp4Children(buf, 0, buf.length)) {
+    const box = buf.subarray(c.start, c.start + c.size);
+    if (c.type === 'mdat') seenMdat = true;
+    if (c.type === 'moov') { try { parts.push(patchMoov(Buffer.from(box), tag, !seenMdat)); } catch (e) { parts.push(box); } }
+    else parts.push(box);
+  }
+  const out = Buffer.concat(parts);
+  return out.length >= buf.length ? out : buf; // لو التحليل نقص شي نرجّع الأصلي
+}
+// /z/<الحساب>/<base64 مقسّم لـ JSON: [{u,t,i,m}]>.zip
+async function streamZip(zpath, req, res) {
+  const segs = decodeURIComponent(zpath).replace(/\.zip$/, '').split('/').filter(Boolean);
+  const acc = (segs.shift() || '').replace(/^@/, '');
+  let list = []; try { list = JSON.parse(Buffer.from(segs.join(''), 'base64url').toString('utf8')); } catch (e) {}
+  const tg = acc && acc !== '_' ? '@' + acc : '';
+  const host = (req.headers && req.headers.host) || '';
+  // تيك توك (redirect=1 يمر على tikwm): نباعد الطلبات ثانية عشان ما يرفضنا
+  let gate = Promise.resolve();
+  const paced = u => /[?&]redirect=1/.test(u);
+  const getOne = async it => {
+    if (paced(it.u)) { const prev = gate; let rel; gate = new Promise(r => { rel = r; }); await prev; setTimeout(rel, 1100); }
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        let buf;
+        if (it.t === 'photo') { buf = await grabImage(it.u, it.m); if (tg) buf = await tagBuffer(buf, tg, ''); }
+        else {
+          const r = await fetch(it.u, { headers: { 'User-Agent': UA_IPHONE, 'Accept': '*/*' }, redirect: 'follow', signal: AbortSignal.timeout(45000) });
+          if (!r.ok) throw new Error('HTTP ' + r.status);
+          buf = Buffer.from(await r.arrayBuffer());
+          if (buf.length < 2000) throw new Error('ملف صغير');
+          if (tg) { try { buf = tagVideoBuffer(buf, tg); } catch (e) {} }
+        }
+        return buf;
+      } catch (e) { if (attempt) { console.log('zip item fail', it.i, e.message); return null; } await sleep(1200); }
+    }
+    return null;
+  };
+  const jobs = list.map(it => getOne(it)); // كلهم مع بعض
+  res.statusCode = 200;
+  res.setHeader('Content-Type', 'application/zip');
+  res.setHeader('Content-Disposition', 'attachment; filename="' + (acc || 'media').replace(/[^\w.@-]/g, '') + '.zip"');
+  res.setHeader('Cache-Control', 'no-store');
+  const write = b => new Promise(ok => { if (res.write(b)) ok(); else res.once('drain', ok); });
+  const d = new Date(); const dosT = (d.getHours() << 11) | (d.getMinutes() << 5) | (d.getSeconds() >> 1); const dosD = ((d.getFullYear() - 1980) << 9) | ((d.getMonth() + 1) << 5) | d.getDate();
+  const central = []; let off = 0;
+  for (let k = 0; k < list.length; k++) {
+    const buf = await jobs[k]; // نكتب بالترتيب الأصلي حتى لو خلص اللي بعده قبله
+    if (!buf) continue;
+    const it = list[k];
+    const ext = it.t === 'video' ? 'mp4' : buf[0] === 0xFF && buf[1] === 0xD8 ? 'jpg' : buf[0] === 0x89 ? 'png' : /WEBP/.test(buf.toString('latin1', 8, 12)) ? 'webp' : /ftyp(hei|mif|avif)/.test(buf.toString('latin1', 4, 12)) ? 'heic' : 'jpg';
+    const name = Buffer.from(String(it.i || k + 1).padStart(3, '0') + '_' + (acc && acc !== '_' ? acc : 'media') + '.' + ext, 'utf8');
+    const crc = crc32(buf);
+    const lh = Buffer.alloc(30); lh.writeUInt32LE(0x04034b50, 0); lh.writeUInt16LE(20, 4); lh.writeUInt16LE(0x0800, 6); lh.writeUInt16LE(0, 8);
+    lh.writeUInt16LE(dosT, 10); lh.writeUInt16LE(dosD, 12); lh.writeUInt32LE(crc, 14); lh.writeUInt32LE(buf.length, 18); lh.writeUInt32LE(buf.length, 22); lh.writeUInt16LE(name.length, 26); lh.writeUInt16LE(0, 28);
+    await write(Buffer.concat([lh, name])); await write(buf);
+    const ch = Buffer.alloc(46); ch.writeUInt32LE(0x02014b50, 0); ch.writeUInt16LE(20, 4); ch.writeUInt16LE(20, 6); ch.writeUInt16LE(0x0800, 8); ch.writeUInt16LE(0, 10);
+    ch.writeUInt16LE(dosT, 12); ch.writeUInt16LE(dosD, 14); ch.writeUInt32LE(crc, 16); ch.writeUInt32LE(buf.length, 20); ch.writeUInt32LE(buf.length, 24); ch.writeUInt16LE(name.length, 28); ch.writeUInt32LE(off, 42);
+    central.push(Buffer.concat([ch, name])); off += 30 + name.length + buf.length;
+  }
+  const cd = Buffer.concat(central);
+  const eo = Buffer.alloc(22); eo.writeUInt32LE(0x06054b50, 0); eo.writeUInt16LE(central.length, 8); eo.writeUInt16LE(central.length, 10); eo.writeUInt32LE(cd.length, 12); eo.writeUInt32LE(off, 16);
+  await write(cd); res.end(eo);
+}
+// يقسّم الملفات على دفعات: الصورة وزنها 1 والمقطع 4، والدفعة ما تتعدى 12 (عشان تخلص قبل حد الـ 60 ثانية)
+function makeZips(raws, account, origin) {
+  const a = (account || '').replace(/^@/, '').replace(/[^A-Za-z0-9._-]/g, '') || '_';
+  const out = []; let cur = [], w = 0, len = 0;
+  const flush = () => { if (!cur.length) return; const b = Buffer.from(JSON.stringify(cur), 'utf8').toString('base64url').match(/.{1,80}/g).join('/'); out.push(`${origin}/z/${a}/${b}.zip`); cur = []; w = 0; len = 0; };
+  for (const x of raws) {
+    const p = /^ig/.test(x.post || '') && /^[A-Za-z0-9_-]+$/.test(x.post.slice(2)) ? x.post.slice(2) : '';
+    const e = { u: x.src || x.url, t: x.type === 'video' ? 'video' : 'photo', i: x.index };
+    if (p && e.t === 'photo') e.m = { p, n: +(((x.name || '').match(/_(\d+)\.jpg$/) || [])[1] || x.index) };
+    const ew = e.t === 'video' ? 4 : 1, el = JSON.stringify(e).length;
+    if (cur.length && (w + ew > 12 || len + el > 4500)) flush();
+    cur.push(e); w += ew; len += el;
+  }
+  flush();
+  return out;
+}
 // ---------- التوجيه ----------
 async function expand(link) {
   // الروابط المختصرة (snapchat.com/t/… و vm.tiktok.com) نفتحها عشان نعرف الرابط الحقيقي
@@ -1236,6 +1322,10 @@ module.exports = async (req, res) => {
       if (!ok && !res.headersSent) { res.statusCode = 302; res.setHeader('Location', src); res.end(); }
       return;
     }
+    // ZIP: /z/<الحساب>/<قائمة>.zip
+    { let zpath = ''; const zm = (req.url || '').split('?')[0].match(/^\/z\/(.+)$/);
+      if (zm) zpath = zm[1]; else if (q.get('zp')) zpath = q.get('zp');
+      if (zpath) { await streamZip(zpath, req, res); return; } }
     let ipath = '';
     const um = (req.url || '').split('?')[0].match(/^\/i\/(.+)$/);
     if (um) ipath = um[1]; else if (q.get('ip')) ipath = q.get('ip');
@@ -1493,6 +1583,7 @@ module.exports = async (req, res) => {
       items = items.filter(x => want.has(x.index));
       if (!items.length) fail('ما اخترت شي من القائمة');
     }
+    const rawByIndex = new Map(items.map(x => [x.index, x])); // قبل تغيير الروابط (للـ ZIP)
     // tag=1: الصور تمر على سيرفرك عشان ينكتب فيها @الحساب، فتنبحث في تطبيق الصور
     if ((q.get('tag') === '1' || q.get('tag') === 'bar') && account) {
       const origin = 'https://' + (req.headers && req.headers.host || 'post-five-gamma.vercel.app');
@@ -1519,8 +1610,11 @@ module.exports = async (req, res) => {
       items = items.filter(x => want.has(x.post) || want.has(String(x.index)));
       if (!items.length) fail('ما لقيت البوستات المختارة');
     }
+    // zips: نفس الملفات بالترتيب، كل دفعة ملف ZIP واحد (الوسم فيها إذا tag=1)
+    const zorigin = 'https://' + (req.headers && req.headers.host || 'post-five-gamma.vercel.app');
+    const zips = makeZips(items.map(x => rawByIndex.get(x.index) || x), (q.get('tag') === '1' || q.get('tag') === 'bar') ? account : '', zorigin);
     res.statusCode = 200;
-    res.end(JSON.stringify({ ok: true, account, platform, album, total, selected, from: a, to: b, count: items.length, items, ids: items.map(x => x.id || x.url).join('\n') }));
+    res.end(JSON.stringify({ ok: true, account, platform, album, total, selected, from: a, to: b, count: items.length, items, zips, ids: items.map(x => x.id || x.url).join('\n') }));
   } catch (e) {
     res.statusCode = 200; // نرجّع 200 عشان الاختصار يقرأ رسالة الخطأ ويعرضها
     res.end(JSON.stringify({ ok: false, count: 0, items: [], fallback: (e && e.fallback) || '', error: e instanceof UserError ? e.message : ('خطأ غير متوقع: ' + (e && e.message) + (e && e.cause ? ' (' + (e.cause.code || e.cause.message) + ')' : '')) }));
