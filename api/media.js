@@ -234,6 +234,25 @@ function igReelsFromHtml(html) {
   }
 }
 
+// البوستات: صفحة /p/<code>/ وهي مسجّلة دخول فيها "xdt_api__v1__media__shortcode__web_info":{"items":[…]}
+function igPostItemFromHtml(html) {
+  const key = '"xdt_api__v1__media__shortcode__web_info":';
+  let from = 0;
+  while (true) {
+    const k = html.indexOf(key, from); if (k < 0) return null;
+    let i = k + key.length; while (html[i] === ' ') i++;
+    if (html[i] !== '{') { from = i; continue; }
+    let depth = 0, inStr = false, esc = false, j = i;
+    for (; j < html.length; j++) {
+      const c = html[j];
+      if (inStr) { if (esc) esc = false; else if (c === '\\') esc = true; else if (c === '"') inStr = false; continue; }
+      if (c === '"') inStr = true; else if (c === '{') depth++; else if (c === '}') { if (--depth === 0) break; }
+    }
+    try { const o = JSON.parse(html.slice(i, j + 1)); if (o && o.items && o.items[0]) return o.items[0]; } catch (e) {}
+    from = j;
+  }
+}
+
 // الهايلايت: الصفحة فيها "xdt_api__v1__feed__reels_media__connection":{"edges":[{"node":{…items}}]}
 function igReelsFromHtmlAny(html) {
   const a = igReelsFromHtml(html); if (a) return a;
@@ -1309,11 +1328,24 @@ module.exports = async (req, res) => {
       { const chunks = []; for await (const c of req) chunks.push(c); html = Buffer.concat(chunks).toString('utf8'); }
       if (!html) { try { const b = req.body; html = Buffer.isBuffer(b) ? b.toString('utf8') : (typeof b === 'string' ? b : JSON.stringify(b || '')); } catch (e) {} }
       const rm = igReelsFromHtmlAny(String(html || ''));
-      if (!rm && q.get('dbg') === '1') { const h = String(html || ''); fail('تشخيص: len=' + h.length + ' title=' + ((h.match(/<title[^>]*>([^<]*)/) || [])[1] || '-') + ' reels=' + (h.indexOf('reels_media') >= 0) + ' login=' + /accounts\/login/.test(h) + ' start=' + h.slice(0, 120).replace(/\s+/g, ' ')); }
-      if (!rm) fail(/login|"require_login"/.test(html || '') && !/reels_media/.test(html || '') ? 'جلسة إنستقرام في الاختصار انتهت: حدّث الكوكيز' : 'ما لقيت ستوريات بالصفحة (يمكن الحساب ما عنده ستوري الحين)');
+      // بوست أو ريلز (/p/ أو /reel/): الجوال جاب صفحة البوست بالكوكيز، نطلّع الملفات منها
+      const pcode = ((q.get('u') || '').match(/instagram\.com\/(?:[^/?#]+\/)?(?:p|reel|reels|tv)\/([A-Za-z0-9_-]+)/) || [])[1];
+      if (!rm && pcode) {
+        const it = igPostItemFromHtml(String(html || ''));
+        let r = it ? igItemMedia(it, 'ig_' + pcode) : [];
+        if (r.length) {
+          const pi = parseInt(((q.get('u') || '').match(/img_index=(\d+)/) || [])[1], 10) || 0;
+          if (pi && r[pi - 1]) r[pi - 1].sel = true;
+          r = tag(r, it.user && it.user.username);
+        } else r = igEmbedItems(String(html || ''), pcode, 0) || [];
+        if (!r.length) fail(/accounts\/login/.test(html || '') ? 'جلسة إنستقرام في الاختصار انتهت: حدّث الكوكيز' : 'إنستقرام ما أعطى البوست (يمكن خاص أو محذوف)');
+        posted = r;
+      }
+      if (!rm && !posted && q.get('dbg') === '1') { const h = String(html || ''); fail('تشخيص: len=' + h.length + ' title=' + ((h.match(/<title[^>]*>([^<]*)/) || [])[1] || '-') + ' reels=' + (h.indexOf('reels_media') >= 0) + ' login=' + /accounts\/login/.test(h) + ' start=' + h.slice(0, 120).replace(/\s+/g, ' ')); }
+      if (!rm && !posted) fail(/login|"require_login"/.test(html || '') && !/reels_media/.test(html || '') ? 'جلسة إنستقرام في الاختصار انتهت: حدّث الكوكيز' : 'ما لقيت ستوريات بالصفحة (يمكن الحساب ما عنده ستوري الحين)');
       // u= الرابط اللي شاركته: لو فيه رقم ستوري (/stories/<user>/<id>) نعلّم عليها عشان قائمة الاختيار
       const spk = ((q.get('u') || '').match(/\/stories\/[^/?#]+\/(\d+)/) || [])[1] || ((q.get('u') || '').match(/story_media_id=(\d+)/) || [])[1] || q.get('pk') || '';
-      try { posted = parseReel({ reels_media: rm }, '', spk); } catch (e) { posted = parseReel({ reels_media: rm }, '', ''); }
+      if (rm) { try { posted = parseReel({ reels_media: rm }, '', spk); } catch (e) { posted = parseReel({ reels_media: rm }, '', ''); } }
       { const o = 'https://' + (req.headers && req.headers.host || 'post-five-gamma.vercel.app'); const ac = encodeURIComponent((posted.account || '').replace(/^@/, ''));
         posted.forEach(x => { x.src = x.url; if (x.type === 'photo') { x.tagurl = `${o}/api/media?tagbin=1&a=${ac}`; x.info = 'https://www.instagram.com/api/v1/media/' + String(x.id || '').replace(/^ig/, '') + '/info/'; } }); }
     }
@@ -1385,8 +1417,11 @@ module.exports = async (req, res) => {
       if (selected && total > 1) choices.push('المحددة بس');
       choices.push(`الكل (${total})`);
       if (v && p) { choices.push(`المقاطع بس (${v})`); choices.push(`الصور بس (${p})`); }
+      if (total > 1) choices.push('أختار بنفسي');
+      // picks: قائمة كل ملف برقمه ونوعه، عشان «أختار بنفسي» (الاختصار يرجّع اللي اخترته في p=)
+      const picks = items.map(x => `${x.index} · ${x.type === 'video' ? '🎥 مقطع' : '📷 صورة'}${x.sel ? ' ⭐' : ''}`);
       res.statusCode = 200;
-      res.end(JSON.stringify({ ok: true, count: total, selected, account, choices }));
+      res.end(JSON.stringify({ ok: true, count: total, selected, account, choices, picks }));
       return;
     }
     // info=1: يرجّع العدد ورقم الستوري المحددة بس، عشان الاختصار يسأل وش تبي
@@ -1408,6 +1443,13 @@ module.exports = async (req, res) => {
     else if (sel === 'range') { a = num('from', 1); b = num('to', total); }
     a = Math.max(1, Math.min(a, total)); b = Math.max(a, Math.min(b, total));
     items = items.slice(a - 1, b).map(({ sel: _s, ...x }) => x);
+    // p= الأرقام اللي اختارها من «أختار بنفسي» (مثل "1 · 📷 صورة|4 · 🎥 مقطع")
+    const pk = (q.get('p') || '').match(/\d+/g);
+    if (pk && pk.length) {
+      const want = new Set(pk.map(Number));
+      items = items.filter(x => want.has(x.index));
+      if (!items.length) fail('ما اخترت شي من القائمة');
+    }
     // tag=1: الصور تمر على سيرفرك عشان ينكتب فيها @الحساب، فتنبحث في تطبيق الصور
     if ((q.get('tag') === '1' || q.get('tag') === 'bar') && account) {
       const origin = 'https://' + (req.headers && req.headers.host || 'post-five-gamma.vercel.app');
