@@ -1321,7 +1321,7 @@ module.exports = async (req, res) => {
       res.end(JSON.stringify(out)); return;
     }
     // الجوال يجيب الستوريات من إنستقرام بنفسه ويرسل الرد هنا (POST) عشان نرتبه
-    let posted = null;
+    let posted = null, selNote = '';
     if (req.method === 'POST' && q.get('igpage') === '1') {
       // نقرأ الجسم خام بدون req.body (لأن Vercel يحاول يحوله JSON ويطيح)
       let html = '';
@@ -1345,7 +1345,8 @@ module.exports = async (req, res) => {
       if (!rm && !posted) fail(/login|"require_login"/.test(html || '') && !/reels_media/.test(html || '') ? 'جلسة إنستقرام في الاختصار انتهت: حدّث الكوكيز' : 'ما لقيت ستوريات بالصفحة (يمكن الحساب ما عنده ستوري الحين)');
       // u= الرابط اللي شاركته: لو فيه رقم ستوري (/stories/<user>/<id>) نعلّم عليها عشان قائمة الاختيار
       const spk = ((q.get('u') || '').match(/\/stories\/[^/?#]+\/(\d+)/) || [])[1] || ((q.get('u') || '').match(/story_media_id=(\d+)/) || [])[1] || q.get('pk') || '';
-      if (rm) { try { posted = parseReel({ reels_media: rm }, '', spk); } catch (e) { posted = parseReel({ reels_media: rm }, '', ''); } }
+      if (rm) { try { posted = parseReel({ reels_media: rm }, '', spk); } catch (e) { posted = parseReel({ reels_media: rm }, '', ''); if (spk) selNote = `⚠️ رقم الستوري ${spk.slice(-6)} ما ينطابق`; } }
+      if (rm && !spk && /\/s\/|highlights/.test(q.get('u') || '')) selNote = '⚠️ الرابط وصل بدون رقم ستوري: ' + (q.get('u') || '').slice(0, 60);
       { const o = 'https://' + (req.headers && req.headers.host || 'post-five-gamma.vercel.app'); const ac = encodeURIComponent((posted.account || '').replace(/^@/, ''));
         posted.forEach(x => { x.src = x.url; if (x.type === 'photo') { x.tagurl = `${o}/api/media?tagbin=1&a=${ac}`; x.info = 'https://www.instagram.com/api/v1/media/' + String(x.id || '').replace(/^ig/, '') + '/info/'; } }); }
     }
@@ -1428,6 +1429,7 @@ module.exports = async (req, res) => {
       if (selected && total > 1) { scope.push(`المحددة بس (رقم ${selected})`); if (selected < total) scope.push(`المحددة إلى النهاية (${selected}-${total})`); }
       scope.push(`الكل (${total})`);
       if (total > 1) scope.push(`مخصص (من 1 إلى ${total})`);
+      if (selNote) scope.push(selNote);
       const types = (v && p) ? [`الكل`, `المقاطع بس (${v})`, `الصور بس (${p})`] : [];
       res.statusCode = 200;
       res.end(JSON.stringify({ ok: true, count: total, selected, account, choices, picks, scope, types }));
