@@ -1417,9 +1417,9 @@ module.exports = async (req, res) => {
       if (selected && total > 1) choices.push('المحددة بس');
       choices.push(`الكل (${total})`);
       if (v && p) { choices.push(`المقاطع بس (${v})`); choices.push(`الصور بس (${p})`); }
-      if (total > 1) choices.push('أختار بنفسي');
-      // picks: قائمة كل ملف برقمه ونوعه، عشان «أختار بنفسي» (الاختصار يرجّع اللي اخترته في p=)
+      // كل ملف برقمه ونوعه داخل نفس القائمة: تختار ملف واحد معيّن بدون تعديل الاختصار
       const picks = items.map(x => `${x.index} · ${x.type === 'video' ? '🎥 مقطع' : '📷 صورة'}${x.sel ? ' ⭐' : ''}`);
+      if (total > 1) choices.push(...picks);
       res.statusCode = 200;
       res.end(JSON.stringify({ ok: true, count: total, selected, account, choices, picks }));
       return;
@@ -1444,7 +1444,7 @@ module.exports = async (req, res) => {
     a = Math.max(1, Math.min(a, total)); b = Math.max(a, Math.min(b, total));
     items = items.slice(a - 1, b).map(({ sel: _s, ...x }) => x);
     // p= الأرقام اللي اختارها من «أختار بنفسي» (مثل "1 · 📷 صورة|4 · 🎥 مقطع")
-    const pk = (q.get('p') || '').match(/\d+/g);
+    const pk = (q.get('p') || '').match(/\d+/g) || ((cc.match(/^\s*(\d+)\s*·/) || [])[1] ? [cc.match(/^\s*(\d+)/)[1]] : null);
     if (pk && pk.length) {
       const want = new Set(pk.map(Number));
       items = items.filter(x => want.has(x.index));
