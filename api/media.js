@@ -1393,7 +1393,10 @@ module.exports = async (req, res) => {
     if (!items || !items.length) fail('ما لقيت شي للتحميل');
     // c= الخيار اللي اختاره من قائمة menu=1 (نص عربي): نحوله لـ sel/only
     const cc = q.get('c') || '';
-    const cSel = /^المحددة/.test(cc) ? 'one' : cc ? 'all' : '';
+    const cSel = /^المحددة\s*إلى/.test(cc) ? 'toend' : /^المحددة/.test(cc) ? 'one' : /^مخصص/.test(cc) ? 'custom' : cc ? 'all' : '';
+    // t= القائمة الثانية (نوع): المقاطع بس / الصور بس / الكل — تنطبق بعد النطاق
+    const tt = q.get('t') || '';
+    const tOnly = /^المقاطع/.test(tt) ? 'video' : /^الصور/.test(tt) ? 'photo' : '';
     const cOnly = /^المقاطع/.test(cc) ? 'video' : /^الصور/.test(cc) ? 'photo' : '';
     // only=video يجيب المقاطع بس، only=photo الصور بس
     const only = q.get('only') || cOnly;
@@ -1420,8 +1423,14 @@ module.exports = async (req, res) => {
       // كل ملف برقمه ونوعه داخل نفس القائمة: تختار ملف واحد معيّن بدون تعديل الاختصار
       const picks = items.map(x => `${x.index} · ${x.type === 'video' ? '🎥 مقطع' : '📷 صورة'}${x.sel ? ' ⭐' : ''}`);
       if (total > 1) choices.push(...picks);
+      // القائمتين الجديدة: scope (النطاق) و types (النوع، تطلع بس إذا فيه صور ومقاطع)
+      const scope = [];
+      if (selected && total > 1) { scope.push(`المحددة بس (رقم ${selected})`); if (selected < total) scope.push(`المحددة إلى النهاية (${selected}-${total})`); }
+      scope.push(`الكل (${total})`);
+      if (total > 1) scope.push(`مخصص (من 1 إلى ${total})`);
+      const types = (v && p) ? [`الكل`, `المقاطع بس (${v})`, `الصور بس (${p})`] : [];
       res.statusCode = 200;
-      res.end(JSON.stringify({ ok: true, count: total, selected, account, choices, picks }));
+      res.end(JSON.stringify({ ok: true, count: total, selected, account, choices, picks, scope, types }));
       return;
     }
     // info=1: يرجّع العدد ورقم الستوري المحددة بس، عشان الاختصار يسأل وش تبي
@@ -1441,8 +1450,24 @@ module.exports = async (req, res) => {
     else if (sel === 'toend') { need(); a = selected; }
     else if (sel === 'next') { need(); a = selected; b = selected + Math.max(0, num('n', 10)); }
     else if (sel === 'range') { a = num('from', 1); b = num('to', total); }
-    a = Math.max(1, Math.min(a, total)); b = Math.max(a, Math.min(b, total));
-    items = items.slice(a - 1, b).map(({ sel: _s, ...x }) => x);
+    else if (sel === 'custom') {
+      // nums= مثل "3-7" أو "2,5,9" أو "3-7 10" (الأرقام العربية ٠-٩ مقبولة)
+      const raw = (q.get('nums') || '').replace(/[٠-٩]/g, d => '٠١٢٣٤٥٦٧٨٩'.indexOf(d)).replace(/[–—إلى]+/g, '-');
+      const want = new Set();
+      for (const m of raw.matchAll(/(\d+)\s*(?:-\s*(\d+))?/g)) {
+        let x = +m[1], y = m[2] ? +m[2] : x; if (x > y) [x, y] = [y, x];
+        for (let k = Math.max(1, x); k <= Math.min(y, total); k++) want.add(k);
+      }
+      if (!want.size) fail(`اكتب أرقام بين 1 و ${total}، مثل 3-7 أو 2,5`);
+      items = items.filter(x => want.has(x.index));
+    }
+    if (sel !== 'custom') { a = Math.max(1, Math.min(a, total)); b = Math.max(a, Math.min(b, total)); items = items.slice(a - 1, b); }
+    items = items.map(({ sel: _s, ...x }) => x);
+    if (tOnly) {
+      const f = items.filter(x => x.type === tOnly);
+      if (!f.length) fail(tOnly === 'video' ? 'ما فيه مقاطع في اللي اخترته' : 'ما فيه صور في اللي اخترته');
+      items = f;
+    }
     // p= الأرقام اللي اختارها من «أختار بنفسي» (مثل "1 · 📷 صورة|4 · 🎥 مقطع")
     const pk = (q.get('p') || '').match(/\d+/g) || ((cc.match(/^\s*(\d+)\s*·/) || [])[1] ? [cc.match(/^\s*(\d+)/)[1]] : null);
     if (pk && pk.length) {
