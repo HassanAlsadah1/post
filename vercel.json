@@ -5,6 +5,7 @@
   },
   "rewrites": [
     { "source": "/i/:path*", "destination": "/api/media?ip=:path*" },
-    { "source": "/v/:path*", "destination": "/api/media?vp=:path*" }
+    { "source": "/v/:path*", "destination": "/api/media?vp=:path*" },
+    { "source": "/z/:path*", "destination": "/api/media?zp=:path*" }
   ]
 }
