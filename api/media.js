@@ -17,7 +17,7 @@
 // إعدادات Vercel:
 //   COBALT_URL      اختياري: رابط نسخة cobalt لباقي المنصات (يوتيوب، فيسبوك…)
 //   COBALT_API_KEY  اختياري، إذا حميت cobalt بمفتاح
-//   IG_SESSIONID    رمز الجلسة من حساب إنستقرام الثانوي (للستوريات)
+//   IG_SESSIONID    انحذف من Vercel (13 ديسمبر): كوكيز إنستقرام تبقى في الجوال بس (اختصار «ستوري»)
 
 const IG_APP_ID = '936619743392459';
 const UA_WEB = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
