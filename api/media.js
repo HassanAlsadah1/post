@@ -25,6 +25,8 @@ const UA_IPHONE = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleW
 
 class UserError extends Error {}
 const fail = msg => { throw new UserError(msg); };
+// خطأ يقول للاختصار «جرّب مسار الجوال بالكوكيز» (fallback=phone)
+const failPhone = msg => { const e = new UserError(msg); e.fallback = 'phone'; throw e; };
 
 // إنستقرام يرد 302 لنفس الرابط عشان يحط كوكيز (csrftoken وغيره)؛ نجمعها ونعيد الطلب
 async function fetchJar(url, opts = {}) {
@@ -714,7 +716,7 @@ async function igPost(code, imgIndex) {
     if (r.ok) { const got2 = igEmbedItems(await r.text(), code, imgIndex); if (got2) return got2; }
   } catch (e) { /* نكمل */ }
   if (process.env.COBALT_URL) return viaCobalt('https://www.instagram.com/p/' + code + '/');
-  fail('إنستقرام ما أعطى البوست. أضف IG_SESSIONID في Vercel عشان يصير ثابت');
+  failPhone('التضمين ما أعطى البوست (إنستقرام يخفي بيانات هالحساب في صفحة التضمين). جرّبه بـ«ستوري» عشان ينزل بكوكيز جوالك');
 }
 // يقرأ البوست من صفحة العرض (embed): السيرفر يجيبها، أو الجوال يجيبها ويرسلها (igembed=1)
 function igEmbedItems(text, code, imgIndex) {
@@ -1265,6 +1267,15 @@ module.exports = async (req, res) => {
       res.setHeader('Cache-Control', 'public, max-age=86400');
       res.end(img); return;
     }
+    // igfetch=1&u=<رابط>: يقول للجوال وش يجيب من إنستقرام بكوكيزه (الكوكيز ما توصل هنا أبداً)
+    // بوست/ريلز ← رابط API معلومات البوست (JSON)، غيره ← نفس الرابط
+    if (q.get('igfetch') === '1') {
+      const lk = q.get('u') || '';
+      const pc = (lk.match(/instagram\.com\/(?:[^/?#]+\/)?(?:p|reel|reels|tv)\/([A-Za-z0-9_-]+)/) || [])[1];
+      res.statusCode = 200;
+      res.end(JSON.stringify({ ok: true, fetch: pc ? `https://www.instagram.com/api/v1/media/${igShortcodeToId(pc)}/info/` : lk }));
+      return;
+    }
     // فحص رد Apify من آخر تشغيل (ما يكلّف شي): /api/media?debug=apify
     if (q.get('debug') === 'snap') {
       const user = (q.get('user') || 'snapchat').replace(/^@/, '');
@@ -1331,14 +1342,19 @@ module.exports = async (req, res) => {
       // بوست أو ريلز (/p/ أو /reel/): الجوال جاب صفحة البوست بالكوكيز، نطلّع الملفات منها
       const pcode = ((q.get('u') || '').match(/instagram\.com\/(?:[^/?#]+\/)?(?:p|reel|reels|tv)\/([A-Za-z0-9_-]+)/) || [])[1];
       if (!rm && pcode) {
-        const it = igPostItemFromHtml(String(html || ''));
+        let pj = null; try { pj = JSON.parse(String(html || '')); } catch (e) {}
+        if (pj && (pj.message === 'login_required' || pj.require_login)) fail('كوكيز الجوال انتهت. افتح Opera GX في اللابتوب وتأكد إنك مسجّل دخول إنستقرام، اقفله، وشغّل مهمة IG Cookie Sync، وبعدها جرّب مرة ثانية');
+        if (pj && pj.status === 'fail') fail('إنستقرام رفض الطلب: ' + String(pj.message || '').slice(0, 80) + '. جرّب بعد شوي، وإذا تكرر حدّث الكوكيز من اللابتوب');
+        const it = (pj && pj.items && pj.items[0]) || igPostItemFromHtml(String(html || ''));
         let r = it ? igItemMedia(it, 'ig_' + pcode) : [];
         if (r.length) {
           const pi = parseInt(((q.get('u') || '').match(/img_index=(\d+)/) || [])[1], 10) || 0;
           if (pi && r[pi - 1]) r[pi - 1].sel = true;
           r = tag(r, it.user && it.user.username);
         } else r = igEmbedItems(String(html || ''), pcode, 0) || [];
-        if (!r.length) fail(/accounts\/login/.test(html || '') ? 'جلسة إنستقرام في الاختصار انتهت: حدّث الكوكيز' : 'إنستقرام ما أعطى البوست (يمكن خاص أو محذوف)');
+        if (!r.length) fail(/accounts\/login/.test(html || '') && !pj
+          ? 'كوكيز الجوال انتهت (إنستقرام رجّع صفحة تسجيل الدخول). افتح Opera GX في اللابتوب وسجّل دخول إنستقرام، اقفله، وشغّل IG Cookie Sync، وبعدها جرّب'
+          : 'المسارين فشلوا: التضمين ما أعطى البوست، وحتى بكوكيز جوالك ما وصل. يمكن الحساب خاص وحسابك الثانوي مو متابعه، أو البوست انحذف. افتح الرابط في إنستقرام وتأكد إنه يفتح بحسابك الثانوي');
         posted = r;
       }
       if (!rm && !posted && q.get('dbg') === '1') { const h = String(html || ''); fail('تشخيص: len=' + h.length + ' title=' + ((h.match(/<title[^>]*>([^<]*)/) || [])[1] || '-') + ' reels=' + (h.indexOf('reels_media') >= 0) + ' login=' + /accounts\/login/.test(h) + ' start=' + h.slice(0, 120).replace(/\s+/g, ' ')); }
@@ -1507,7 +1523,7 @@ module.exports = async (req, res) => {
     res.end(JSON.stringify({ ok: true, account, platform, album, total, selected, from: a, to: b, count: items.length, items, ids: items.map(x => x.id || x.url).join('\n') }));
   } catch (e) {
     res.statusCode = 200; // نرجّع 200 عشان الاختصار يقرأ رسالة الخطأ ويعرضها
-    res.end(JSON.stringify({ ok: false, count: 0, items: [], error: e instanceof UserError ? e.message : ('خطأ غير متوقع: ' + (e && e.message) + (e && e.cause ? ' (' + (e.cause.code || e.cause.message) + ')' : '')) }));
+    res.end(JSON.stringify({ ok: false, count: 0, items: [], fallback: (e && e.fallback) || '', error: e instanceof UserError ? e.message : ('خطأ غير متوقع: ' + (e && e.message) + (e && e.cause ? ' (' + (e.cause.code || e.cause.message) + ')' : '')) }));
   }
 };
 module.exports.resolve = resolve;
