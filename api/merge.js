@@ -80,7 +80,11 @@ const AENC = ['-c:a', 'aac', '-b:a', '256k', '-ar', '48000', '-ac', '2'];
 async function normalize(item, out) {
   if (item.t === 'photo') {
     const secs = item.secs || PHOTO_SECS;
-    return run(['-y', '-loop', '1', '-framerate', String(FPS), '-t', String(secs), '-i', item.file,
+    // نجهّز الصورة مرة وحدة على الإطار (بدل ما ينعاد التحجيم لكل فريم)
+    const fit = item.file + '.fit.png';
+    const pr = await run(['-y', '-i', item.file, '-vf', VF.replace(',format=yuv420p', ''), '-frames:v', '1', fit]);
+    const src = pr.code === 0 && fs.existsSync(fit) ? fit : item.file;
+    return run(['-y', '-loop', '1', '-framerate', String(FPS), '-t', String(secs), '-i', src,
       '-f', 'lavfi', '-t', String(secs), '-i', 'anullsrc=r=48000:cl=stereo',
       '-map', '0:v', '-map', '1:a', '-vf', VF, ...VENC, '-tune', 'stillimage', ...AENC, '-shortest', '-movflags', '+faststart', out]);
   }
@@ -128,7 +132,8 @@ async function mergeFiles(items, dir, acc, log = () => {}) {
     const n = os.cpus().length >= 4 ? 2 : 1;
     const outs = await pool(n, usable.map((x, i) => async () => {
       const o = path.join(dir, `seg_${String(i).padStart(3, '0')}.mp4`);
-      const r = await normalize(x, o);
+      const ts = Date.now(); const r = await normalize(x, o);
+      log('seg', i, x.t, x.t === 'video' ? (x.info.video.w + 'x' + x.info.video.h + ' ' + Math.round(x.info.dur) + 's') : '', (Date.now() - ts) + 'ms');
       if (r.code !== 0 || !fs.existsSync(o) || fs.statSync(o).size < 1000) { log('seg fail', i, r.err.slice(-400)); return null; }
       return o;
     }));
@@ -172,6 +177,19 @@ async function download(list, dir, host) {
 module.exports = async (req, res) => {
   const q = new URL(req.url, 'http://localhost').searchParams;
   const sendErr = (msg) => { if (res.headersSent) { try { res.end(); } catch (e) {} return; } res.statusCode = 200; res.setHeader('Content-Type', 'application/json; charset=utf-8'); res.end(JSON.stringify({ ok: false, error: msg })); };
+  if (q.get('probe') === '2') {
+    // قياس سرعة الترميز على السيرفر: 5 ثواني 1080×1920 (حركة) + صورة ثابتة 3 ثواني
+    const d = fs.mkdtempSync(path.join(os.tmpdir(), 'pb_')); const out = {};
+    const pre = q.get('preset') || 'veryfast';
+    const venc = VENC.map((v, i) => VENC[i - 1] === '-preset' ? pre : v);
+    for (const [k, src, extra] of [['motion5s', 'testsrc2=s=1080x1920:r=30:d=5', []], ['still3s', 'color=c=gray:s=1080x1920:r=30:d=3', ['-tune', 'stillimage']]]) {
+      const t = Date.now(); const r = await run(['-y', '-f', 'lavfi', '-i', src, ...venc, ...extra, path.join(d, k + '.mp4')]);
+      out[k] = { ms: Date.now() - t, code: r.code, size: fs.existsSync(path.join(d, k + '.mp4')) ? fs.statSync(path.join(d, k + '.mp4')).size : 0 };
+    }
+    out.preset = pre; out.cpus = os.cpus().length; out.inst = global.__inst || (global.__inst = Math.random().toString(36).slice(2, 8));
+    fs.rmSync(d, { recursive: true, force: true });
+    res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify(out)); return;
+  }
   if (q.get('probe') === '1') {
     const v = await run(['-version']);
     res.setHeader('Content-Type', 'application/json');
