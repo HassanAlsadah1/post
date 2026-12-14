@@ -73,8 +73,8 @@ function codecSig(buf) {
 }
 
 const VF = `scale=${W}:${HGT}:force_original_aspect_ratio=decrease:flags=lanczos,pad=${W}:${HGT}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,format=yuv420p`;
-const VENC = ['-c:v', 'libx264', '-preset', process.env.MERGE_PRESET || 'superfast', '-crf', process.env.MERGE_CRF || '16',
-  '-profile:v', 'high', '-level:v', '4.2', '-pix_fmt', 'yuv420p', '-r', String(FPS), '-g', String(FPS * 2), '-bf', '2'];
+const VENC = ['-c:v', 'libx264', '-preset', process.env.MERGE_PRESET || 'veryfast', '-crf', process.env.MERGE_CRF || '16',
+  '-maxrate', '12M', '-bufsize', '24M', '-profile:v', 'high', '-level:v', '4.2', '-pix_fmt', 'yuv420p', '-r', String(FPS), '-g', String(FPS * 2), '-bf', '2'];
 const AENC = ['-c:a', 'aac', '-b:a', '256k', '-ar', '48000', '-ac', '2'];
 
 async function normalize(item, out) {
