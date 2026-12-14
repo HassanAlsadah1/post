@@ -308,7 +308,8 @@ function parseReel(json, reelId, onlyPk) {
       sel: !!onlyPk && (String(it.pk) === String(onlyPk) || String(it.id || '').startsWith(String(onlyPk))) };
   }).filter(x => x.url);
   if (onlyPk && !out.some(x => x.sel)) fail('الستوري المحددة انتهت أو انحذفت');
-  return tag(out, reel && reel.user && reel.user.username);
+  const tagged = tag(out, reel && reel.user && reel.user.username); tagged.story = true; // ستوري/هايلايت: يقبل الدمج
+  return tagged;
 }
 // قائمة الهايلايتس (العناوين) عشان تختار وحدة مثل ما تسوي داخل الحساب
 async function igHighlightList(username) {
@@ -833,7 +834,8 @@ async function ttStories(username, storyId, origin, quiet) {
   items = items.filter(x => x.url);
   if (storyId) items.forEach(x => { if (String(x.post) === 'tt' + storyId || String(x.id).includes(storyId)) x.sel = true; });
   if (!items.length) { if (quiet) return null; fail('لقيت الستوريات بس ما طلعت روابط التحميل'); }
-  return tag(items, username);
+  const tagged = tag(items, username); tagged.story = true;
+  return tagged;
 }
 
 // تيك توك: بلاي لست (mix) — /api/mix/item_list/ يشتغل بدون توقيع
@@ -1195,6 +1197,18 @@ async function streamZip(zpath, req, res) {
   await write(cd); res.end(eo);
 }
 // يقسّم الملفات على دفعات: الصورة وزنها 1 والمقطع 4، والدفعة ما تتعدى 12 (عشان تخلص قبل حد الـ 60 ثانية)
+// رابط الدمج: القائمة مضغوطة (deflate) عشان الرابط ما يطول
+function makeMerge(raws, account, origin) {
+  const a = (account || '').replace(/^@/, '').replace(/[^A-Za-z0-9._-]/g, '') || '_';
+  const list = raws.map(x => {
+    const p = /^ig/.test(x.post || '') && /^[A-Za-z0-9_-]+$/.test(x.post.slice(2)) ? x.post.slice(2) : '';
+    const e = { u: x.src || x.url, t: x.type === 'video' ? 'video' : 'photo', i: x.index };
+    if (p && e.t === 'photo') e.m = { p, n: +(((x.name || '').match(/_(\d+)\.jpg$/) || [])[1] || x.index) };
+    return e;
+  });
+  const b = require('zlib').deflateRawSync(Buffer.from(JSON.stringify(list), 'utf8'), { level: 9 }).toString('base64url').match(/.{1,80}/g).join('/');
+  return `${origin}/m/${a}/${b}.mp4`;
+}
 function makeZips(raws, account, origin) {
   const a = (account || '').replace(/^@/, '').replace(/[^A-Za-z0-9._-]/g, '') || '_';
   const out = []; let cur = [], w = 0, len = 0;
@@ -1495,12 +1509,15 @@ module.exports = async (req, res) => {
       res.statusCode = 302; res.setHeader('Location', items[0].url); res.end(''); return;
     }
     const account = (items && items.account) || '';
+    const isStory = !!(items && items.story);
     const platform = /instagram/.test(raw) ? 'إنستقرام' : /snapchat/.test(raw) ? 'سناب' : /tiktok/.test(raw) ? 'تيك توك' : /(x|twitter)\.com/.test(raw) ? 'X' : 'أخرى';
     const album = account ? `${account} – ${platform}` : platform;
     if (!items || !items.length) fail('ما لقيت شي للتحميل');
     // c= الخيار اللي اختاره من قائمة menu=1 (نص عربي): نحوله لـ sel/only
     const cc = q.get('c') || '';
-    const cSel = /^المحددة\s*إلى/.test(cc) ? 'toend' : /^المحددة/.test(cc) ? 'one' : /^مخصص/.test(cc) ? 'custom' : cc ? 'all' : '';
+    const cSel = /^(من\s*)?المحددة\s*(إلى|ل)/.test(cc) ? 'toend' : /^المحددة/.test(cc) ? 'one' : /^مخصص/.test(cc) ? 'custom' : cc ? 'all' : '';
+    // «مدموج»: بدل الملفات نرجّع رابط فيديو واحد مدموج
+    const wantMerge = /مدموج/.test(cc) || q.get('merge') === '1';
     // t= القائمة الثانية (نوع): المقاطع بس / الصور بس / الكل — تنطبق بعد النطاق
     const tt = q.get('t') || '';
     const tOnly = /^المقاطع/.test(tt) ? 'video' : /^الصور/.test(tt) ? 'photo' : '';
@@ -1535,6 +1552,8 @@ module.exports = async (req, res) => {
       if (selected && total > 1) { scope.push(`المحددة بس (رقم ${selected})`); if (selected < total) scope.push(`المحددة إلى النهاية (${selected}-${total})`); }
       scope.push(`الكل (${total})`);
       if (total > 1) scope.push(`مخصص (من 1 إلى ${total})`);
+      if (isStory && total > 1) scope.push('الكل مدموج فيديو واحد');
+      if (isStory && selected && selected < total) scope.push(`من المحددة للنهاية مدموج (${selected}-${total})`);
       if (selNote) scope.push(selNote);
       const types = (v && p) ? [`الكل`, `المقاطع بس (${v})`, `الصور بس (${p})`] : [];
       res.statusCode = 200;
@@ -1614,11 +1633,14 @@ module.exports = async (req, res) => {
     const zorigin = 'https://' + (req.headers && req.headers.host || 'post-five-gamma.vercel.app');
     const zips = makeZips(items.map(x => rawByIndex.get(x.index) || x), (q.get('tag') === '1' || q.get('tag') === 'bar') ? account : '', zorigin);
     res.statusCode = 200;
-    res.end(JSON.stringify({ ok: true, account, platform, album, total, selected, from: a, to: b, count: items.length, items, zips, ids: items.map(x => x.id || x.url).join('\n') }));
+    // merge: رابط فيديو واحد مدموج (إذا اختار «مدموج»)
+    const merge = wantMerge && items.length > 1 ? makeMerge(items.map(x => rawByIndex.get(x.index) || x), account, zorigin) : '';
+    res.end(JSON.stringify({ ok: true, account, platform, album, total, selected, from: a, to: b, count: items.length, items, zips, merge, ids: items.map(x => x.id || x.url).join('\n') }));
   } catch (e) {
     res.statusCode = 200; // نرجّع 200 عشان الاختصار يقرأ رسالة الخطأ ويعرضها
     res.end(JSON.stringify({ ok: false, count: 0, items: [], fallback: (e && e.fallback) || '', error: e instanceof UserError ? e.message : ('خطأ غير متوقع: ' + (e && e.message) + (e && e.cause ? ' (' + (e.cause.code || e.cause.message) + ')' : '')) }));
   }
 };
 module.exports.resolve = resolve;
+module.exports._h = { grabImage, tagVideoBuffer, UA_IPHONE, sleep };
 module.exports._streamTaggedVideo = streamTaggedVideo;
