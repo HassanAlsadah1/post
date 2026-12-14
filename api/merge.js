@@ -218,6 +218,18 @@ module.exports = async (req, res) => {
     fs.rmSync(d, { recursive: true, force: true });
     res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify(out)); return;
   }
+  if (q.get('probe') === '3') {
+    // قياس سرعة إرسال ملف كبير للجوال: pipe مع Content-Length أو write بدون
+    const mb = Math.min(60, +q.get('mb') || 20); const f = path.join(os.tmpdir(), 'blob_' + mb + '.bin');
+    if (!fs.existsSync(f)) fs.writeFileSync(f, require('crypto').randomBytes(mb * 1048576));
+    if (q.get('mode') === 'write') {
+      res.statusCode = 200; res.setHeader('Content-Type', 'video/mp4');
+      const s = fs.createReadStream(f, { highWaterMark: 1 << 20 });
+      for await (const c of s) { if (!res.write(c)) await new Promise(r => res.once('drain', r)); }
+      res.end(); return;
+    }
+    await sendFile(res, f, 'video/mp4'); return;
+  }
   if (q.get('probe') === '1') {
     const v = await run(['-version']);
     res.setHeader('Content-Type', 'application/json');
