@@ -1,11 +1,13 @@
 {
   "functions": {
     "api/card.js": { "maxDuration": 60, "includeFiles": "fonts/**" },
-    "api/media.js": { "maxDuration": 60, "includeFiles": "fonts/**" }
+    "api/media.js": { "maxDuration": 60, "includeFiles": "fonts/**" },
+    "api/merge.js": { "maxDuration": 300, "memory": 2048, "includeFiles": "{fonts/**,node_modules/ffmpeg-static/ffmpeg}" }
   },
   "rewrites": [
     { "source": "/i/:path*", "destination": "/api/media?ip=:path*" },
     { "source": "/v/:path*", "destination": "/api/media?vp=:path*" },
-    { "source": "/z/:path*", "destination": "/api/media?zp=:path*" }
+    { "source": "/z/:path*", "destination": "/api/media?zp=:path*" },
+    { "source": "/m/:path*", "destination": "/api/merge?mp=:path*" }
   ]
 }
