@@ -1210,7 +1210,8 @@ async function streamZip(zpath, req, res) {
     const got = await jobs[k]; // نكتب بالترتيب الأصلي حتى لو خلص اللي بعده قبله
     if (!got) continue;
     const it = list[k];
-    for (const [buf, forceExt] of (got.jpg ? [[got.jpg, 'JPG'], [got.mov, 'MOV']] : [[got, '']])) {
+    // الصورة الحية: نرسل الـ MOV بس، والاختصار يحوّله Live Photo بأكشن «Make Live Photo from Video»
+    for (const [buf, forceExt] of (got.jpg ? [[got.mov, 'MOV']] : [[got, '']])) {
     const ext = forceExt || (it.t === 'video' ? 'mp4' : buf[0] === 0xFF && buf[1] === 0xD8 ? 'jpg' : buf[0] === 0x89 ? 'png' : /WEBP/.test(buf.toString('latin1', 8, 12)) ? 'webp' : /ftyp(hei|mif|avif)/.test(buf.toString('latin1', 4, 12)) ? 'heic' : 'jpg');
     const name = Buffer.from(String(it.i || k + 1).padStart(3, '0') + '_' + (acc && acc !== '_' ? acc : 'media') + '.' + ext, 'utf8');
     const crc = crc32(buf);
