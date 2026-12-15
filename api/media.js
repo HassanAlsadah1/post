@@ -1381,6 +1381,11 @@ module.exports = async (req, res) => {
       return;
     }
     // فحص رد Apify من آخر تشغيل (ما يكلّف شي): /api/media?debug=apify
+    // فحص مؤقت: رد tikwm الخام لمنشور تيك توك (بدون أي كوكيز)
+    if (q.get('debug') === 'tt') {
+      const { json } = await getJSON('https://www.tikwm.com/api/?hd=1&url=' + encodeURIComponent(q.get('u') || ''), { headers: { 'User-Agent': UA_WEB } });
+      res.statusCode = 200; res.end(JSON.stringify(json)); return;
+    }
     if (q.get('debug') === 'snap') {
       const user = (q.get('user') || 'snapchat').replace(/^@/, '');
       const { status, text } = await getHTML('https://www.snapchat.com/@' + user, UA_IPHONE, { 'Accept': 'text/html' });
