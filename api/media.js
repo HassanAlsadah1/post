@@ -862,7 +862,8 @@ async function ttPost(link) {
   if (!d) fail('تيك توك: ' + ((json && json.msg) || 'ما قدرت أجيب الفيديو'));
   const fix = u => u && (u.startsWith('http') ? u : 'https://www.tikwm.com' + u);
   const acc = d.author && (d.author.unique_id || d.author.uniqueId);
-  if (d.images && d.images.length) return tag(d.images.map((x, i) => ({ url: fix(x), type: 'photo', name: `tt_${d.id}_${i + 1}.jpg`, id: `tt${d.id}_${i}`, thumb: fix(x) })), acc);
+  // live_images: مقطع الحركة لكل صورة (null للصورة العادية) — نحفظه عشان نسوي Live Photo
+  if (d.images && d.images.length) return tag(d.images.map((x, i) => { const lv = Array.isArray(d.live_images) && d.live_images[i]; return { url: fix(x), type: 'photo', name: `tt_${d.id}_${i + 1}.jpg`, id: `tt${d.id}_${i}`, thumb: fix(x), ...(lv ? { live: fix(lv) } : {}) }; }), acc);
   const v = fix(d.hdplay || d.play);
   if (!v) fail('تيك توك ما أعطى رابط الفيديو');
   return tag([{ url: v, type: 'video', name: `tt_${d.id}.mp4`, id: 'tt' + d.id, thumb: fix(d.cover || d.origin_cover) }], acc);
@@ -903,7 +904,7 @@ function seg(marker, payload) {
   return Buffer.concat([Buffer.from([0xFF, marker, len >> 8, len & 0xFF]), payload]);
 }
 function xmlEsc(t) { return String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
-function tagJpeg(buf, caption, keywords) {
+function tagJpeg(buf, caption, keywords, assetId) {
   if (buf[0] !== 0xFF || buf[1] !== 0xD8) return null;
   // XMP
   const kw = keywords.map(k => `<rdf:li>${xmlEsc(k)}</rdf:li>`).join('');
@@ -924,6 +925,7 @@ function tagJpeg(buf, caption, keywords) {
     // [tag, type, count, valueBuffer | number]; type 2=ASCII 3=SHORT 4=LONG 7=UNDEFINED
     const ifd0 = [[0x010E, 2, A(text)], [0x010F, 2, A(text)], [0x0110, 2, A(text)], [0x0131, 2, A('post-card')], [0x0132, 2, A(dt)], [0x8769, 4, 0]];
     const exif = [[0x9000, 7, Buffer.from('0232')], [0x9003, 2, A(dt)], [0x9004, 2, A(dt)], [0xA001, 3, 1], [0xA002, 4, w || 1], [0xA003, 4, h || 1], [0xA433, 2, A(text)], [0xA434, 2, A(text)]];
+    if (assetId) exif.splice(3, 0, [0x927C, 7, appleMakerNote(assetId)]); // Live Photo: نفس المعرّف اللي داخل الـ MOV
     const build = (entries, base) => {
       const head = Buffer.alloc(2 + entries.length * 12 + 4); head.writeUInt16BE(entries.length, 0);
       let off = base + head.length; const extra = [];
@@ -963,6 +965,21 @@ function tagJpeg(buf, caption, keywords) {
     i += 2 + L;
   }
   return Buffer.concat([buf.slice(0, 2), exifFor(caption, W, H), ...keep, app1, app13, buf.slice(i)]);
+}
+// MakerNote حق أبل فيه المفتاح 17 = معرّف الـ Live Photo (نفس قيمة com.apple.quicktime.content.identifier)
+function appleMakerNote(id) {
+  const val = Buffer.concat([Buffer.from(id, 'ascii'), Buffer.from([0])]);
+  const head = Buffer.from('Apple iOS\0\0\x01MM', 'latin1'); // 14 بايت
+  const n = 2; const ifd = Buffer.alloc(2 + n * 12 + 4); ifd.writeUInt16BE(n, 0);
+  // 0x0001 نسخة (SLONG=9) ، 0x0011 المعرّف (ASCII) — الإزاحات من بداية الـ MakerNote
+  ifd.writeUInt16BE(0x0001, 2); ifd.writeUInt16BE(9, 4); ifd.writeUInt32BE(1, 6); ifd.writeInt32BE(14, 10);
+  ifd.writeUInt16BE(0x0011, 14); ifd.writeUInt16BE(2, 16); ifd.writeUInt32BE(val.length, 18); ifd.writeUInt32BE(head.length + ifd.length, 22);
+  return Buffer.concat([head, ifd, val]);
+}
+// معرّف ثابت لكل صورة (UUID بأحرف كبيرة) عشان الصورة والمقطع يطلعون بنفس القيمة
+function liveId(seed) {
+  const h = require('crypto').createHash('sha1').update(String(seed)).digest('hex').toUpperCase();
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-A${h.slice(17, 20)}-${h.slice(20, 32)}`;
 }
 // شريط رفيع تحت الصورة فيه @الحساب: تطبيق الصور يقرأ النص اللي داخل الصور، فتنبحث بالاسم
 let barFontReady = false;
@@ -1113,7 +1130,7 @@ async function grabImage(src, meta) {
 async function tagImage(src, tag, mode, meta) {
   return tagBuffer(await grabImage(src, meta), tag, mode);
 }
-async function tagBuffer(buf, tag, mode) {
+async function tagBuffer(buf, tag, mode, assetId) {
   if (!(buf[0] === 0xFF && buf[1] === 0xD8)) {
     // مو JPEG (مثل WebP أو PNG): نحوّلها JPEG بأعلى جودة عشان نقدر نكتب الوسم
     const { loadImage, createCanvas } = require('@napi-rs/canvas');
@@ -1123,7 +1140,7 @@ async function tagBuffer(buf, tag, mode) {
   }
   if (mode === 'bar') buf = await barImage(buf, tag);
   const words = [tag, tag.replace(/^@/, '')].filter((v, i, a) => v && a.indexOf(v) === i);
-  return tagJpeg(buf, tag, words) || buf;
+  return tagJpeg(buf, tag, words, assetId) || buf;
 }
 
 // ---------- ZIP: السيرفر يجيب دفعة ملفات بالتوازي ويرسلها للجوال كملف واحد ----------
@@ -1157,7 +1174,18 @@ async function streamZip(zpath, req, res) {
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
         let buf;
-        if (it.t === 'photo') { buf = await grabImage(it.u, it.m); if (tg) buf = await tagBuffer(buf, tg, ''); }
+        if (it.t === 'photo') {
+          buf = await grabImage(it.u, it.m);
+          if (it.lv) {
+            // الصورة الحية: نكتب المعرّف في الصورة، ونطلب الـ MOV من دالة الدمج (فيها ffmpeg)
+            buf = tg ? await tagBuffer(buf, tg, '', it.id) : (tagJpeg(buf, '', [], it.id) || buf);
+            const j = Buffer.from(JSON.stringify({ u: it.lv, id: it.id, a: tg }), 'utf8').toString('base64url');
+            const r = await fetch(`https://${host || 'post-five-gamma.vercel.app'}/api/merge?livemov=1&j=${j}`, { signal: AbortSignal.timeout(45000) });
+            if (r.ok && /quicktime/.test(r.headers.get('content-type') || '')) return { jpg: buf, mov: Buffer.from(await r.arrayBuffer()) };
+            return buf; // لو فشل المقطع نرجّع الصورة على الأقل
+          }
+          if (tg) buf = await tagBuffer(buf, tg, '');
+        }
         else {
           const r = await fetch(it.u, { headers: { 'User-Agent': UA_IPHONE, 'Accept': '*/*' }, redirect: 'follow', signal: AbortSignal.timeout(45000) });
           if (!r.ok) throw new Error('HTTP ' + r.status);
@@ -1179,10 +1207,11 @@ async function streamZip(zpath, req, res) {
   const d = new Date(); const dosT = (d.getHours() << 11) | (d.getMinutes() << 5) | (d.getSeconds() >> 1); const dosD = ((d.getFullYear() - 1980) << 9) | ((d.getMonth() + 1) << 5) | d.getDate();
   const central = []; let off = 0;
   for (let k = 0; k < list.length; k++) {
-    const buf = await jobs[k]; // نكتب بالترتيب الأصلي حتى لو خلص اللي بعده قبله
-    if (!buf) continue;
+    const got = await jobs[k]; // نكتب بالترتيب الأصلي حتى لو خلص اللي بعده قبله
+    if (!got) continue;
     const it = list[k];
-    const ext = it.t === 'video' ? 'mp4' : buf[0] === 0xFF && buf[1] === 0xD8 ? 'jpg' : buf[0] === 0x89 ? 'png' : /WEBP/.test(buf.toString('latin1', 8, 12)) ? 'webp' : /ftyp(hei|mif|avif)/.test(buf.toString('latin1', 4, 12)) ? 'heic' : 'jpg';
+    for (const [buf, forceExt] of (got.jpg ? [[got.jpg, 'JPG'], [got.mov, 'MOV']] : [[got, '']])) {
+    const ext = forceExt || (it.t === 'video' ? 'mp4' : buf[0] === 0xFF && buf[1] === 0xD8 ? 'jpg' : buf[0] === 0x89 ? 'png' : /WEBP/.test(buf.toString('latin1', 8, 12)) ? 'webp' : /ftyp(hei|mif|avif)/.test(buf.toString('latin1', 4, 12)) ? 'heic' : 'jpg');
     const name = Buffer.from(String(it.i || k + 1).padStart(3, '0') + '_' + (acc && acc !== '_' ? acc : 'media') + '.' + ext, 'utf8');
     const crc = crc32(buf);
     const lh = Buffer.alloc(30); lh.writeUInt32LE(0x04034b50, 0); lh.writeUInt16LE(20, 4); lh.writeUInt16LE(0x0800, 6); lh.writeUInt16LE(0, 8);
@@ -1191,6 +1220,7 @@ async function streamZip(zpath, req, res) {
     const ch = Buffer.alloc(46); ch.writeUInt32LE(0x02014b50, 0); ch.writeUInt16LE(20, 4); ch.writeUInt16LE(20, 6); ch.writeUInt16LE(0x0800, 8); ch.writeUInt16LE(0, 10);
     ch.writeUInt16LE(dosT, 12); ch.writeUInt16LE(dosD, 14); ch.writeUInt32LE(crc, 16); ch.writeUInt32LE(buf.length, 20); ch.writeUInt32LE(buf.length, 24); ch.writeUInt16LE(name.length, 28); ch.writeUInt32LE(off, 42);
     central.push(Buffer.concat([ch, name])); off += 30 + name.length + buf.length;
+    }
   }
   const cd = Buffer.concat(central);
   const eo = Buffer.alloc(22); eo.writeUInt32LE(0x06054b50, 0); eo.writeUInt16LE(central.length, 8); eo.writeUInt16LE(central.length, 10); eo.writeUInt32LE(cd.length, 12); eo.writeUInt32LE(off, 16);
@@ -1217,7 +1247,8 @@ function makeZips(raws, account, origin) {
     const p = /^ig/.test(x.post || '') && /^[A-Za-z0-9_-]+$/.test(x.post.slice(2)) ? x.post.slice(2) : '';
     const e = { u: x.src || x.url, t: x.type === 'video' ? 'video' : 'photo', i: x.index };
     if (p && e.t === 'photo') e.m = { p, n: +(((x.name || '').match(/_(\d+)\.jpg$/) || [])[1] || x.index) };
-    const ew = e.t === 'video' ? 4 : 1, el = JSON.stringify(e).length;
+    if (x.live && e.t === 'photo') { e.lv = x.live; e.id = liveId(x.id || x.url); } // صورة حية: JPG + MOV بنفس المعرّف
+    const ew = e.t === 'video' ? 4 : e.lv ? 2 : 1, el = JSON.stringify(e).length;
     if (cur.length && (w + ew > 12 || len + el > 4500)) flush();
     cur.push(e); w += ew; len += el;
   }
@@ -1647,5 +1678,5 @@ module.exports = async (req, res) => {
   }
 };
 module.exports.resolve = resolve;
-module.exports._h = { grabImage, tagVideoBuffer, UA_IPHONE, sleep };
+module.exports._h = { grabImage, tagVideoBuffer, UA_IPHONE, sleep, tagBuffer, liveId };
 module.exports._streamTaggedVideo = streamTaggedVideo;
