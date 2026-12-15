@@ -193,6 +193,24 @@ const sendFile = (res, file, type, extra = {}) => new Promise((ok, bad) => {
 
 module.exports = async (req, res) => {
   const q = new URL(req.url, 'http://localhost').searchParams;
+  // ?livemov=1&j={u,id,a}: مقطع الحركة كـ MOV فيه com.apple.quicktime.content.identifier (نسخ بدون ترميز)
+  if (q.get('livemov') === '1') {
+    const d = fs.mkdtempSync(path.join(os.tmpdir(), 'lv_'));
+    try {
+      const it = JSON.parse(Buffer.from(q.get('j') || '', 'base64url').toString('utf8'));
+      const r = await fetch(it.u, { headers: { 'User-Agent': H.UA_IPHONE, 'Accept': '*/*' }, redirect: 'follow', signal: AbortSignal.timeout(30000) });
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      const inf = path.join(d, 'in.mp4'); fs.writeFileSync(inf, Buffer.from(await r.arrayBuffer()));
+      const o = path.join(d, 'live.mov');
+      const meta = ['-metadata', `com.apple.quicktime.content.identifier=${it.id}`];
+      if (it.a) meta.push('-metadata', `com.apple.quicktime.description=${it.a}`, '-metadata', `com.apple.quicktime.keywords=${it.a}`);
+      const rr = await run(['-y', '-i', inf, '-map', '0:v:0', '-map', '0:a?', '-c', 'copy', '-f', 'mov', '-movflags', 'use_metadata_tags+faststart', ...meta, o]);
+      if (rr.code !== 0 || !fs.existsSync(o)) throw new Error('mov فشل: ' + rr.err.slice(-150));
+      await sendFile(res, o, 'video/quicktime');
+    } catch (e) { if (!res.headersSent) { res.statusCode = 422; res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify({ ok: false, error: e.message })); } else res.end(); }
+    finally { try { fs.rmSync(d, { recursive: true, force: true }); } catch (e) {} }
+    return;
+  }
   // ?seg=1&j=<base64url JSON>: يجهّز جزء واحد (يستدعيه الدمج نفسه بالتوازي)
   if (q.get('seg') === '1') {
     const d = fs.mkdtempSync(path.join(os.tmpdir(), 'sg_'));
