@@ -103,6 +103,22 @@ const encLock = fn => { const p = encQ.then(fn, fn); encQ = p.catch(() => {}); r
 // دوال منفصلة للأجزاء (api/s0..s5) عشان كل وحدة تشتغل على سيرفر مستقل بدل ما تتكدّس كلها على سيرفر واحد
 const SEG_FNS = 6;
 
+// الأجزاء تبقى في الذاكرة ونقدّمها لـ ffmpeg من سيرفر محلي (مساحة /tmp بس 512MB: الأجزاء + الناتج ما يتسعون)
+function serveBufs(bufs) {
+  const http = require('http');
+  return new Promise((ok, bad) => {
+    const srv = http.createServer((rq, rs) => {
+      const b = bufs[+((rq.url.match(/\/(\d+)\.mp4/) || [])[1])];
+      if (!b) { rs.statusCode = 404; return rs.end(); }
+      const m = /bytes=(\d+)-(\d*)/.exec(rq.headers.range || ''); let s = 0, e = b.length - 1;
+      if (m) { s = +m[1]; if (m[2]) e = Math.min(+m[2], e); rs.statusCode = 206; rs.setHeader('Content-Range', `bytes ${s}-${e}/${b.length}`); } else rs.statusCode = 200;
+      rs.setHeader('Accept-Ranges', 'bytes'); rs.setHeader('Content-Type', 'video/mp4'); rs.setHeader('Content-Length', String(Math.max(0, e - s + 1)));
+      rs.end(b.subarray(s, e + 1));
+    });
+    srv.on('error', bad); srv.listen(0, '127.0.0.1', () => ok(srv));
+  });
+}
+
 async function pool(n, jobs) {
   const res = new Array(jobs.length); let k = 0;
   await Promise.all(Array.from({ length: Math.max(1, n) }, async () => { while (k < jobs.length) { const i = k++; res[i] = await jobs[i](); } }));
@@ -129,7 +145,7 @@ async function mergeFiles(items, dir, acc, log = () => {}) {
   const dur = usable.reduce((s, x) => s + (x.t === 'photo' ? (x.secs || PHOTO_SECS) : (x.info.dur || 0)), 0);
   if (dur > (items.segs ? 300 : MAX_SECONDS)) throw new Error(`مجموع المدة ${Math.round(dur)} ثانية أكثر من الحد (${MAX_SECONDS}). اختر «مخصص» بعدد أقل`);
   // نسخ مباشر: كلهم مقاطع، نفس الترميز بالضبط، ولا فيه تدوير
-  const sigs = vids.map(x => codecSig(fs.readFileSync(x.file)));
+  const sigs = vids.map(x => codecSig(x.buf || fs.readFileSync(x.file)));
   const copy = vids.length === usable.length && sigs.every(s => s === sigs[0]) && !sigs[0].startsWith('x') && !vids.some(x => x.info.rotated)
     && vids.every(x => x.info.video.w === vids[0].info.video.w && x.info.video.h === vids[0].info.video.h);
   let parts;
@@ -150,7 +166,7 @@ async function mergeFiles(items, dir, acc, log = () => {}) {
   const listFile = path.join(dir, 'list.txt');
   fs.writeFileSync(listFile, parts.map(p => `file '${p.replace(/'/g, "'\\''")}'`).join('\n'));
   const out = path.join(dir, 'merged.mp4');
-  const r = await run(['-y', '-f', 'concat', '-safe', '0', '-i', listFile, '-map', '0', '-c', 'copy', '-movflags', '+faststart', out]);
+  const r = await run(['-y', '-f', 'concat', '-safe', '0', '-protocol_whitelist', 'file,http,tcp', '-i', listFile, '-map', '0', '-c', 'copy', '-movflags', '+faststart', out]);
   if (r.code !== 0 || !fs.existsSync(out)) throw new Error('الدمج فشل: ' + r.err.slice(-200));
   // الوسم @الحساب داخل الفيديو (نفس طريقة باقي التحميلات)
   if (acc) { try { const b = fs.readFileSync(out); fs.writeFileSync(out, H.tagVideoBuffer(b, '@' + acc)); } catch (e) {} }
@@ -268,6 +284,7 @@ module.exports = async (req, res) => {
   const secs = Math.min(10, Math.max(1, parseFloat(q.get('d')) || PHOTO_SECS));
   list.forEach(x => { if (x.t === 'photo') x.secs = secs; });
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mg_'));
+  let srv = null;
   try {
     const t0 = Date.now();
     const origin = process.env.MERGE_ORIGIN || ('https://' + ((req.headers && req.headers.host) || 'post-five-gamma.vercel.app'));
@@ -298,21 +315,24 @@ module.exports = async (req, res) => {
             const left = 255000 - (Date.now() - t0); // نخلّي وقت للدمج والإرسال قبل حد الـ 300 ثانية
             const rr = await fetch(`${origin}/api/s${slot[k]}?seg=1&j=${j}`, { signal: AbortSignal.timeout(Math.max(5000, left)) });
             if (rr.status !== 200 || !/video/.test(rr.headers.get('content-type') || '')) throw new Error('seg ' + rr.status + ' ' + (await rr.text()).slice(0, 150));
-            const f = path.join(dir, `part_${String(k).padStart(3, '0')}.mp4`);
-            fs.writeFileSync(f, Buffer.from(await rr.arrayBuffer()));
+            const b = Buffer.from(await rr.arrayBuffer());
             console.log('seg ok', k, it.t, rr.headers.get('x-seg-ms') + 'ms');
-            return f;
+            return b;
           } catch (e) { console.log('seg try', k, attempt, e.message); if (attempt || Date.now() - t0 > 180000) return null; await H.sleep(1000); }
         }
       }));
       tDl = Date.now() - t0;
-      const parts = segs.filter(Boolean);
-      if (!parts.length) throw new Error('ما قدرت أجهّز ولا جزء من الستوري');
-      const fake = parts.map(f => ({ t: 'video', file: f }));
+      const bufs = segs.filter(Boolean);
+      if (!bufs.length) throw new Error('ما قدرت أجهّز ولا جزء من الستوري');
+      srv = await serveBufs(bufs);
+      const base = `http://127.0.0.1:${srv.address().port}/`;
+      const parts = bufs.map((b, i) => base + i + '.mp4');
+      const fake = parts.map((f, i) => ({ t: 'video', file: f, buf: bufs[i] }));
       fake.segs = parts;
       // نتأكد من المدة قبل الدمج (الأجزاء كلها 30fps H.264 بنفس الإعدادات)
       r = await mergeFiles(fake, dir, acc, (...a) => console.log(...a));
       r.total = list.length;
+      try { srv.close(); } catch (e) {} srv = null; bufs.length = 0; fake.length = 0;
     }
     const size = fs.statSync(r.file).size;
     console.log('merge', JSON.stringify({ n: list.length, used: r.used, mode: r.mode, dl: tDl, enc: r.ms, dur: r.dur, size }));
@@ -326,6 +346,7 @@ module.exports = async (req, res) => {
   } catch (e) {
     sendErr(e.message || 'الدمج فشل');
   } finally {
+    if (srv) { try { srv.close(); } catch (e) {} }
     try { fs.rmSync(dir, { recursive: true, force: true }); } catch (e) {}
   }
 };
