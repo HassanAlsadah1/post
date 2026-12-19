@@ -97,6 +97,12 @@ async function normalize(item, out) {
   return run(args);
 }
 
+// ترميز واحد بس بكل سيرفر بنفس الوقت (x264 ياخذ كل الأنوية؛ أكثر من كذا يتزاحمون ويبطّي الكل)
+let encQ = Promise.resolve();
+const encLock = fn => { const p = encQ.then(fn, fn); encQ = p.catch(() => {}); return p; };
+// دوال منفصلة للأجزاء (api/s0..s5) عشان كل وحدة تشتغل على سيرفر مستقل بدل ما تتكدّس كلها على سيرفر واحد
+const SEG_FNS = 6;
+
 async function pool(n, jobs) {
   const res = new Array(jobs.length); let k = 0;
   await Promise.all(Array.from({ length: Math.max(1, n) }, async () => { while (k < jobs.length) { const i = k++; res[i] = await jobs[i](); } }));
@@ -181,7 +187,7 @@ async function segOne(item, dir) {
   if (!f || !f.file) throw new Error('تحميل فشل: ' + ((f && f.err) || ''));
   if (f.t === 'video') { f.info = await probe(f.file); if (!f.info.video) throw new Error('مو فيديو'); }
   const o = path.join(dir, 'seg.mp4');
-  const r = await normalize(f, o);
+  const r = await encLock(() => normalize(f, o));
   if (r.code !== 0 || !fs.existsSync(o) || fs.statSync(o).size < 1000) throw new Error('ترميز فشل: ' + r.err.slice(-200));
   return o;
 }
@@ -280,18 +286,23 @@ module.exports = async (req, res) => {
     if (!r) {
       // كل جزء يتجهّز في سيرفر لحاله بنفس الوقت، وبعدين ندمجهم نسخ
       let gate = 0;
+      // نوزّع المقاطع أول ثم الصور بالتناوب على دوال الأجزاء عشان الحمل يتساوى
+      const slot = new Array(list.length); let rr0 = 0;
+      list.forEach((x, k) => { if (x.t === 'video') slot[k] = rr0++ % SEG_FNS; });
+      list.forEach((x, k) => { if (x.t !== 'video') slot[k] = rr0++ % SEG_FNS; });
       const segs = await Promise.all(list.map(async (it, k) => {
         if (/[?&]redirect=1/.test(it.u)) { const wait = gate; gate += 1100; if (wait) await H.sleep(wait); } // tikwm: طلب بالثانية
         const j = Buffer.from(JSON.stringify(it), 'utf8').toString('base64url');
         for (let attempt = 0; attempt < 2; attempt++) {
           try {
-            const rr = await fetch(`${origin}/api/merge?seg=1&j=${j}`, { signal: AbortSignal.timeout(270000) });
+            const left = 255000 - (Date.now() - t0); // نخلّي وقت للدمج والإرسال قبل حد الـ 300 ثانية
+            const rr = await fetch(`${origin}/api/s${slot[k]}?seg=1&j=${j}`, { signal: AbortSignal.timeout(Math.max(5000, left)) });
             if (rr.status !== 200 || !/video/.test(rr.headers.get('content-type') || '')) throw new Error('seg ' + rr.status + ' ' + (await rr.text()).slice(0, 150));
             const f = path.join(dir, `part_${String(k).padStart(3, '0')}.mp4`);
             fs.writeFileSync(f, Buffer.from(await rr.arrayBuffer()));
             console.log('seg ok', k, it.t, rr.headers.get('x-seg-ms') + 'ms');
             return f;
-          } catch (e) { console.log('seg try', k, attempt, e.message); if (attempt) return null; await H.sleep(1000); }
+          } catch (e) { console.log('seg try', k, attempt, e.message); if (attempt || Date.now() - t0 > 180000) return null; await H.sleep(1000); }
         }
       }));
       tDl = Date.now() - t0;
