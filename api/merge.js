@@ -16,8 +16,11 @@ let FF = 'ffmpeg';
 try { const p = require('ffmpeg-static'); if (p && fs.existsSync(p)) FF = p; } catch (e) {}
 
 const W = 1080, HGT = 1920, FPS = 30;
-const MAX_ITEMS = 40;          // أكثر من كذا الرابط يطول والوقت ما يكفي
-const MAX_SECONDS = 180;       // مجموع المدة (3 دقايق) عشان الحجم والوقت يبقون معقولين
+const MAX_ITEMS = 200;         // عدد الملفات (الرابط يبقى تحت ~12KB لين 200 عنصر)
+const MAX_SECONDS = 180;       // للمسار القديم (دمج داخل سيرفر واحد) بس
+// الحد الفعلي هو حجم الناتج: /tmp في Vercel 512MB والملف النهائي لازم يتسع فيه (الأجزاء نفسها بالذاكرة)
+const MAX_OUT = 450 * 1048576;
+const SEG_INFLIGHT = 24;       // كم جزء يتجهّز بنفس اللحظة (4 لكل دالة) عشان الطلبات ما تتكدّس وتطوف الوقت
 const PHOTO_SECS = 3;
 
 function run(args, { timeoutMs = 280000 } = {}) {
@@ -143,7 +146,7 @@ async function mergeFiles(items, dir, acc, log = () => {}) {
   const usable = ok.filter(x => x.t === 'photo' || (x.info && x.info.video));
   if (!usable.length) throw new Error('ما قدرت أجيب ولا ملف من الستوري');
   const dur = usable.reduce((s, x) => s + (x.t === 'photo' ? (x.secs || PHOTO_SECS) : (x.info.dur || 0)), 0);
-  if (dur > (items.segs ? 300 : MAX_SECONDS)) throw new Error(`مجموع المدة ${Math.round(dur)} ثانية أكثر من الحد (${MAX_SECONDS}). اختر «مخصص» بعدد أقل`);
+  if (!items.segs && dur > MAX_SECONDS) throw new Error(`مجموع المدة ${Math.round(dur)} ثانية أكثر من الحد (${MAX_SECONDS}). اختر «مخصص» بعدد أقل`);
   // نسخ مباشر: كلهم مقاطع، نفس الترميز بالضبط، ولا فيه تدوير
   const sigs = vids.map(x => codecSig(x.buf || fs.readFileSync(x.file)));
   const copy = vids.length === usable.length && sigs.every(s => s === sigs[0]) && !sigs[0].startsWith('x') && !vids.some(x => x.info.rotated)
@@ -173,7 +176,7 @@ async function mergeFiles(items, dir, acc, log = () => {}) {
   return { file: out, used: parts.length, total: items.length, mode: copy ? 'copy' : 'encode', ms: Date.now() - t0, dur };
 }
 
-async function download(list, dir, host) {
+async function download(list, dir, host, inMem) {
   let gate = Promise.resolve();
   const paced = u => /[?&]redirect=1/.test(u);
   return Promise.all(list.map(async (it, k) => {
@@ -188,6 +191,7 @@ async function download(list, dir, host) {
           buf = Buffer.from(await r.arrayBuffer());
           if (buf.length < 2000) throw new Error('صغير');
         }
+        if (inMem) return { ...it, buf };
         const ext = it.t === 'video' ? 'mp4' : buf[0] === 0xFF && buf[1] === 0xD8 ? 'jpg' : buf[0] === 0x89 ? 'png' : 'img';
         const f = path.join(dir, `in_${String(k).padStart(3, '0')}.${ext}`);
         fs.writeFileSync(f, buf);
@@ -292,13 +296,22 @@ module.exports = async (req, res) => {
     const allVideo = list.every(x => x.t === 'video');
     if (allVideo) {
       // كلها مقاطع: نجرّب النسخ المباشر أول (بدون أي ترميز)
-      files = await download(list, dir); tDl = Date.now() - t0;
-      const ok = files.filter(x => x.file);
-      for (const x of ok) x.info = await probe(x.file);
-      const v = ok.filter(x => x.info.video);
-      const sigs = v.map(x => codecSig(fs.readFileSync(x.file)));
-      const same = v.length && sigs.every(s => s === sigs[0]) && !v.some(x => x.info.rotated) && v.every(x => x.info.video.w === v[0].info.video.w && x.info.video.h === v[0].info.video.h);
-      if (same) r = await mergeFiles(files, dir, acc, (...a) => console.log(...a));
+      // الملفات الأصلية بالذاكرة (مو /tmp) عشان الناتج يتسع
+      files = await download(list, dir, null, true); tDl = Date.now() - t0;
+      const ok = files.filter(x => x.buf);
+      const tot = ok.reduce((s2, x) => s2 + x.buf.length, 0);
+      if (ok.length && tot <= MAX_OUT) {
+        srv = await serveBufs(ok.map(x => x.buf));
+        const base = `http://127.0.0.1:${srv.address().port}/`;
+        ok.forEach((x, i) => { x.file = base + i + '.mp4'; });
+        for (const x of ok) x.info = await probe(x.file);
+        const v = ok.filter(x => x.info.video);
+        const sigs = v.map(x => codecSig(x.buf));
+        const same = v.length === ok.length && sigs.every(s2 => s2 === sigs[0]) && !v.some(x => x.info.rotated) && v.every(x => x.info.video.w === v[0].info.video.w && x.info.video.h === v[0].info.video.h);
+        if (same) { const fk = ok.map(x => ({ t: 'video', file: x.file, buf: x.buf, info: x.info })); fk.segs = fk.map(x => x.file); r = await mergeFiles(fk, dir, acc, (...a) => console.log(...a)); r.total = list.length; }
+        try { srv.close(); } catch (e) {} srv = null;
+      }
+      files = null;
     }
     if (!r) {
       // كل جزء يتجهّز في سيرفر لحاله بنفس الوقت، وبعدين ندمجهم نسخ
@@ -307,20 +320,37 @@ module.exports = async (req, res) => {
       const slot = new Array(list.length); let rr0 = 0;
       list.forEach((x, k) => { if (x.t === 'video') slot[k] = rr0++ % SEG_FNS; });
       list.forEach((x, k) => { if (x.t !== 'video') slot[k] = rr0++ % SEG_FNS; });
+      let inflight = 0, outBytes = 0, tooBig = false; const waiters = [];
+      const stopAll = new AbortController();
+      const acquire = () => inflight < SEG_INFLIGHT ? (inflight++, Promise.resolve()) : new Promise(ok2 => waiters.push(ok2));
+      const release = () => { const w = waiters.shift(); if (w) w(); else inflight--; };
       const segs = await Promise.all(list.map(async (it, k) => {
         if (/[?&]redirect=1/.test(it.u)) { const wait = gate; gate += 1100; if (wait) await H.sleep(wait); } // tikwm: طلب بالثانية
         const j = Buffer.from(JSON.stringify(it), 'utf8').toString('base64url');
+        await acquire();
+        try {
         for (let attempt = 0; attempt < 2; attempt++) {
+          if (tooBig) return null;
           try {
             const left = 255000 - (Date.now() - t0); // نخلّي وقت للدمج والإرسال قبل حد الـ 300 ثانية
-            const rr = await fetch(`${origin}/api/s${slot[k]}?seg=1&j=${j}`, { signal: AbortSignal.timeout(Math.max(5000, left)) });
-            if (rr.status !== 200 || !/video/.test(rr.headers.get('content-type') || '')) throw new Error('seg ' + rr.status + ' ' + (await rr.text()).slice(0, 150));
-            const b = Buffer.from(await rr.arrayBuffer());
+            const ac = new AbortController(); const tm = setTimeout(() => ac.abort(), Math.max(5000, left));
+            const onStop = () => ac.abort(); stopAll.signal.addEventListener('abort', onStop);
+            let rr, b;
+            try {
+              rr = await fetch(`${origin}/api/s${slot[k]}?seg=1&j=${j}`, { signal: ac.signal });
+              if (rr.status !== 200 || !/video/.test(rr.headers.get('content-type') || '')) throw new Error('seg ' + rr.status + ' ' + (await rr.text()).slice(0, 150));
+              b = Buffer.from(await rr.arrayBuffer());
+            } finally { clearTimeout(tm); stopAll.signal.removeEventListener('abort', onStop); }
+            outBytes += b.length;
+            // الناتج بيطلع أكبر من اللي يتسع في السيرفر: نوقف الباقي فورًا (ما نهدر نقل)
+            if (outBytes > MAX_OUT && !tooBig) { tooBig = true; stopAll.abort(); }
             console.log('seg ok', k, it.t, rr.headers.get('x-seg-ms') + 'ms');
             return b;
-          } catch (e) { console.log('seg try', k, attempt, e.message); if (attempt || Date.now() - t0 > 180000) return null; await H.sleep(1000); }
+          } catch (e) { console.log('seg try', k, attempt, e.message); if (tooBig || attempt || Date.now() - t0 > 180000) return null; await H.sleep(1000); }
         }
+        } finally { release(); }
       }));
+      if (tooBig) throw new Error(`الملف المدموج بيطلع أكبر من ${Math.round(MAX_OUT / 1048576)}MB (حد مساحة السيرفر). اختر «مخصص» بعدد أقل`);
       tDl = Date.now() - t0;
       const bufs = segs.filter(Boolean);
       if (!bufs.length) throw new Error('ما قدرت أجهّز ولا جزء من الستوري');
