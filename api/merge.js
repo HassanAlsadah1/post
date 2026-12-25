@@ -219,6 +219,7 @@ const sendFile = (res, file, type, extra = {}) => new Promise((ok, bad) => {
 
 module.exports = async (req, res) => {
   const q = new URL(req.url, 'http://localhost').searchParams;
+  if (q.get('st')) return jobStatus(res, String(q.get('st')).replace(/[^a-f0-9]/g, '').slice(0, 40));
   // ?livemov=1&j={u,id,a}: مقطع الحركة كـ MOV فيه com.apple.quicktime.content.identifier (نسخ بدون ترميز)
   if (q.get('livemov') === '1') {
     const d = fs.mkdtempSync(path.join(os.tmpdir(), 'lv_'));
@@ -287,11 +288,34 @@ module.exports = async (req, res) => {
   if (list.length > MAX_ITEMS) return sendErr(`الدمج يقبل لين ${MAX_ITEMS} ملف. اختر «مخصص» أو «من المحددة للنهاية مدموج»`);
   const secs = Math.min(10, Math.max(1, parseFloat(q.get('d')) || PHOTO_SECS));
   list.forEach(x => { if (x.t === 'photo') x.secs = secs; });
+  const origin = process.env.MERGE_ORIGIN || ('https://' + ((req.headers && req.headers.host) || 'post-five-gamma.vercel.app'));
+  // ?job=1: نبدأ الدمج بالخلفية ونرد فورًا، والجوال يسأل عن الحالة لين يجهز ثم ينزّل من Blob مباشرة
+  if (q.get('job') === '1') return startJob(res, mp, list, acc, origin);
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mg_'));
+  try {
+    const { r, tDl } = await buildMerge(list, acc, origin, dir);
+    const size = fs.statSync(r.file).size;
+    console.log('merge', JSON.stringify({ n: list.length, used: r.used, mode: r.mode, dl: tDl, enc: r.ms, dur: r.dur, size }));
+    res.statusCode = 200;
+    res.setHeader('Content-Type', 'video/mp4');
+    res.setHeader('Content-Length', String(size));
+    res.setHeader('X-Merge', `${r.used}/${r.total} ${r.mode} dl=${tDl}ms enc=${r.ms}ms`);
+    res.setHeader('Content-Disposition', `inline; filename="${mergedName(acc, r)}"`);
+    await new Promise((ok, bad) => { const s = fs.createReadStream(r.file); s.on('error', bad); res.on('finish', ok); res.on('close', ok); s.pipe(res); });
+  } catch (e) {
+    sendErr(e.message || 'الدمج فشل');
+  } finally {
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch (e) {}
+  }
+};
+
+const mergedName = (acc, r) => `${acc || 'story'}_merged_${r.used}of${r.total}.mp4`.replace(/[^\w.@-]/g, '');
+
+// القلب: يجهّز الأجزاء ويدمجها ويرجع { r, tDl } (الملف في r.file داخل dir)
+async function buildMerge(list, acc, origin, dir) {
   let srv = null;
   try {
     const t0 = Date.now();
-    const origin = process.env.MERGE_ORIGIN || ('https://' + ((req.headers && req.headers.host) || 'post-five-gamma.vercel.app'));
     let files, r, tDl = 0;
     const allVideo = list.every(x => x.t === 'video');
     if (allVideo) {
@@ -364,21 +388,71 @@ module.exports = async (req, res) => {
       r.total = list.length;
       try { srv.close(); } catch (e) {} srv = null; bufs.length = 0; fake.length = 0;
     }
-    const size = fs.statSync(r.file).size;
-    console.log('merge', JSON.stringify({ n: list.length, used: r.used, mode: r.mode, dl: tDl, enc: r.ms, dur: r.dur, size }));
-    res.statusCode = 200;
-    res.setHeader('Content-Type', 'video/mp4');
-    res.setHeader('Content-Length', String(size));
-    res.setHeader('X-Merge', `${r.used}/${r.total} ${r.mode} dl=${tDl}ms enc=${r.ms}ms`);
-    const name = `${acc || 'story'}_merged_${r.used}of${r.total}.mp4`.replace(/[^\w.@-]/g, '');
-    res.setHeader('Content-Disposition', `inline; filename="${name}"`);
-    await new Promise((ok, bad) => { const s = fs.createReadStream(r.file); s.on('error', bad); res.on('finish', ok); res.on('close', ok); s.pipe(res); });
-  } catch (e) {
-    sendErr(e.message || 'الدمج فشل');
+    return { r, tDl };
   } finally {
     if (srv) { try { srv.close(); } catch (e) {} }
-    try { fs.rmSync(dir, { recursive: true, force: true }); } catch (e) {}
   }
-};
+}
+
+// ===== التسليم عبر Vercel Blob (بدون انتظار طويل في طلب واحد) =====
+// الملف يتجهّز مرة وحدة، ينرفع لـ Blob عام، والجوال ينزّله مباشرة من رابط Blob (ما يمر على حد الـ 300 ثانية ولا Fast Origin Transfer)
+const JOBS = new Map(); // id → { done, url, error, size, t }
+const blobHost = () => { const t = process.env.BLOB_READ_WRITE_TOKEN || ''; const id = t.split('_')[3]; return id ? `https://${id.toLowerCase()}.public.blob.vercel-storage.com` : ''; };
+const jobId = mp => require('crypto').createHash('sha1').update(String(mp)).digest('hex').slice(0, 20);
+const jsonRes = (res, o) => { res.statusCode = 200; res.setHeader('Content-Type', 'application/json; charset=utf-8'); res.setHeader('Cache-Control', 'no-store'); res.end(JSON.stringify(o)); };
+
+async function blobState(id) {
+  const m = JOBS.get(id);
+  if (m && m.done) return m;
+  const host = blobHost(); if (!host) return m || null;
+  const B = require('@vercel/blob');
+  try { const h = await B.head(`${host}/m/${id}.mp4`); return { done: true, url: h.url, size: h.size }; } catch (e) {}
+  try { await B.head(`${host}/m/${id}.err`); const t = await (await fetch(`${host}/m/${id}.err?x=${Date.now()}`)).text(); return { done: true, url: '', error: t.slice(0, 300) || 'الدمج فشل' }; } catch (e) {}
+  return m || null;
+}
+
+async function startJob(res, mp, list, acc, origin) {
+  if (!blobHost()) return jsonRes(res, { ok: false, done: '1', url: '', error: 'تخزين Blob مو مفعّل في Vercel للحين' });
+  const id = jobId(mp);
+  const poll = `${origin}/api/merge?st=${id}`;
+  const cur = await blobState(id);
+  if (cur && cur.done) return jsonRes(res, { ok: !cur.error, done: '1', url: cur.url || '', size: cur.size || 0, error: cur.error || '', poll });
+  if (!(cur && Date.now() - cur.t < 290000)) {
+    const job = { done: false, t: Date.now() }; JOBS.set(id, job);
+    const work = (async () => {
+      const B = require('@vercel/blob');
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jb_'));
+      try {
+        // تنظيف: نحذف الملفات المدموجة الأقدم من 30 دقيقة (حد التخزين المجاني 1GB)
+        try { const ls = await B.list({ prefix: 'm/' }); const old = ls.blobs.filter(b => Date.now() - new Date(b.uploadedAt).getTime() > 30 * 60000).map(b => b.url); if (old.length) await B.del(old); } catch (e) { console.log('blob clean', e.message); }
+        const { r, tDl } = await buildMerge(list, acc, origin, dir);
+        const size = fs.statSync(r.file).size;
+        const up = await B.put(`m/${id}.mp4`, fs.createReadStream(r.file), { access: 'public', contentType: 'video/mp4', addRandomSuffix: false, allowOverwrite: true, multipart: true, cacheControlMaxAge: 1800 });
+        Object.assign(job, { done: true, url: up.url, size });
+        console.log('merge job', JSON.stringify({ id, n: list.length, used: r.used, mode: r.mode, dl: tDl, enc: r.ms, dur: r.dur, size, ms: Date.now() - job.t }));
+      } catch (e) {
+        Object.assign(job, { done: true, url: '', error: e.message || 'الدمج فشل' });
+        try { await B.put(`m/${id}.err`, String(job.error), { access: 'public', contentType: 'text/plain; charset=utf-8', addRandomSuffix: false, allowOverwrite: true }); } catch (e2) {}
+        console.log('merge job fail', id, job.error);
+      } finally { try { fs.rmSync(dir, { recursive: true, force: true }); } catch (e) {} }
+    })();
+    try { require('@vercel/functions').waitUntil(work); } catch (e) { console.log('waitUntil', e.message); }
+  }
+  return jsonRes(res, { ok: true, done: '0', url: '', error: '', poll });
+}
+
+// ?st=<id>: حالة الدمج. ينتظر لين 25 ثانية (عشان الاختصار يحتاج طلبات قليلة)
+async function jobStatus(res, id) {
+  const t0 = Date.now(); let st = null, k = 0;
+  while (Date.now() - t0 < 25000) {
+    const m = JOBS.get(id);
+    st = (m && m.done) ? m : (k++ % 3 === 0 ? await blobState(id) : m);
+    if (st && st.done) break;
+    await H.sleep(3000);
+  }
+  if (st && st.done) return jsonRes(res, { ok: !st.error, done: '1', url: st.url || '', size: st.size || 0, error: st.error || '' });
+  return jsonRes(res, { ok: true, done: '0', url: '', error: '' });
+}
+
 module.exports.mergeFiles = mergeFiles;
 module.exports.decodeList = decodeList;
