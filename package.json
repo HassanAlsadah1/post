@@ -10,6 +10,8 @@
   "dependencies": {
     "@napi-rs/canvas": "0.1.100",
     "xbogus": "^1.0.2",
-    "ffmpeg-static": "5.2.0"
+    "ffmpeg-static": "5.2.0",
+    "@vercel/blob": "^1.0.0",
+    "@vercel/functions": "^1.0.0"
   }
 }
