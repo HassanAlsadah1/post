@@ -870,7 +870,8 @@ async function ttPlaylist(username, mixId, origin) {
 async function ttPost(link) {
   const { json } = await getJSON('https://www.tikwm.com/api/?hd=1&url=' + encodeURIComponent(link), { headers: { 'User-Agent': UA_WEB } });
   const d = json && json.data;
-  if (!d) fail('تيك توك: ' + ((json && json.msg) || 'ما قدرت أجيب الفيديو'));
+  // tikwm رفض عنوان السيرفر: الجوال يطلبه بعنوانه ويرسل الرد (fallback=tt مثل igfetch)
+  if (!d) { const e = new UserError('تيك توك: ' + ((json && json.msg) || 'ما قدرت أجيب الفيديو')); e.fallback = 'tt'; e.fetch = 'https://www.tikwm.com/api/?hd=1&url=' + encodeURIComponent(link); throw e; }
   const fix = u => u && (u.startsWith('http') ? u : 'https://www.tikwm.com' + u);
   const acc = d.author && (d.author.unique_id || d.author.uniqueId);
   // live_images: مقطع الحركة لكل صورة (null للصورة العادية) — نحفظه عشان نسوي Live Photo
@@ -1686,7 +1687,7 @@ module.exports = async (req, res) => {
     res.end(JSON.stringify({ ok: true, account, platform, album, total, selected, from: a, to: b, count: items.length, items, zips, merge, ids: items.map(x => x.id || x.url).join('\n') }));
   } catch (e) {
     res.statusCode = 200; // نرجّع 200 عشان الاختصار يقرأ رسالة الخطأ ويعرضها
-    res.end(JSON.stringify({ ok: false, count: 0, items: [], fallback: (e && e.fallback) || '', error: e instanceof UserError ? e.message : ('خطأ غير متوقع: ' + (e && e.message) + (e && e.cause ? ' (' + (e.cause.code || e.cause.message) + ')' : '')) }));
+    res.end(JSON.stringify({ ok: false, count: 0, items: [], fallback: (e && e.fallback) || '', fetch: (e && e.fetch) || '', error: e instanceof UserError ? e.message : ('خطأ غير متوقع: ' + (e && e.message) + (e && e.cause ? ' (' + (e.cause.code || e.cause.message) + ')' : '')) }));
   }
 };
 module.exports.resolve = resolve;
@@ -1727,6 +1728,24 @@ async function runNode(handler, request, ctx) {
   const noBody = status === 204 || status === 304 || (status >= 300 && status < 400 && !full);
   return new Response(noBody ? null : full, { status, headers });
 }
+// رد tikwm اللي جابه الجوال: نحفظه 10 دقايق في كاش Cloudflare، وأي طلب tikwm بنفس الرابط ياخذه من الكاش
+const __TTP = 'https://www.tikwm.com/api/?hd=1&url=';
+const __ttKey = u => new Request('https://tt-cache.invalid/' + encodeURIComponent(u));
+const __fetch0 = globalThis.fetch.bind(globalThis);
+globalThis.fetch = async (input, init) => {
+  const url = typeof input === 'string' ? input : (input && input.url) || '';
+  if (url.startsWith(__TTP)) { try { const c = await caches.default.match(__ttKey(url)); if (c) return c; } catch (e) {} }
+  return __fetch0(input, init);
+};
+async function __ttPut(request, u) {
+  const key = u.searchParams.get('key') || '';
+  const J = o => new Response(JSON.stringify(o), { headers: { 'Content-Type': 'application/json; charset=utf-8' } });
+  if (!key.startsWith(__TTP)) return J({ ok: false, error: 'رابط tikwm غلط' });
+  const txt = await request.text(); let j = null; try { j = JSON.parse(txt); } catch (e) {}
+  if (!j || !j.data) return J({ ok: false, error: 'رد tikwm من الجوال ما فيه بيانات: ' + txt.slice(0, 120) });
+  await caches.default.put(__ttKey(key), new Response(txt, { headers: { 'Content-Type': 'application/json', 'Cache-Control': 'max-age=600' } }));
+  return J({ ok: true });
+}
 const __heavy = () => (process.env.HEAVY_ORIGIN || '').replace(/\/$/, '');
 const __worker = {
   async fetch(request, env, ctx) {
@@ -1738,10 +1757,11 @@ const __worker = {
     }
     // تيك توك وسناب: tikwm يرفض عناوين Cloudflare المشتركة، وصفحة سناب ثقيلة على حد المعالج (10ms)
     // فنمرّر الطلب لـ Render (رد JSON صغير أو تحويل 302)، والروابط اللي فيه تبقى على هالـ Worker
+    if (u.searchParams.get('ttput') === '1' && request.method === 'POST') return __ttPut(request, u);
     const tu = u.searchParams.get('url') || '';
     // إيقاظ Render مبكرًا: أول طلب من الاختصار (قائمة/معلومات) يصحّيه وأنت تختار، عشان الـ ZIP والدمج ما ينتظرون دقيقة
     if (__heavy() && (u.searchParams.get('menu') === '1' || u.searchParams.get('info') === '1' || u.searchParams.get('igfetch') === '1')) ctx.waitUntil(fetch(__heavy() + '/api/media?ping=1').catch(() => {}));
-    if (u.pathname === '/api/media' && __heavy() && /^https?:\/\/([^/]+\.)?(tiktok\.com|snapchat\.com)(\/|$)/i.test(tu)) {
+    if (u.pathname === '/api/media' && __heavy() && /^https?:\/\/([^/]+\.)?(snapchat\.com)(\/|$)/i.test(tu)) {
       const h = new Headers(request.headers); h.set('x-orig-host', u.host);
       const r = await fetch(__heavy() + u.pathname + u.search, { method: request.method, headers: h, body: (request.method === 'GET' || request.method === 'HEAD') ? undefined : request.body, redirect: 'manual' });
       return new Response(r.body, { status: r.status, headers: r.headers });
