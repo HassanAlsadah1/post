@@ -868,7 +868,8 @@ async function ttPlaylist(username, mixId, origin) {
 
 // تيك توك: بدون علامة مائية وبأعلى جودة عن طريق tikwm
 async function ttPost(link) {
-  const { json } = await getJSON('https://www.tikwm.com/api/?hd=1&url=' + encodeURIComponent(link), { headers: { 'User-Agent': UA_WEB } });
+  // أي فشل من tikwm (رفض، مهلة، شبكة، رد مو JSON) يرجّع fallback=tt عشان الجوال يطلبه بنفسه
+  let json = null; try { json = (await getJSON('https://www.tikwm.com/api/?hd=1&url=' + encodeURIComponent(link), { headers: { 'User-Agent': UA_WEB } })).json; } catch (e) {}
   const d = json && json.data;
   // tikwm رفض عنوان السيرفر: الجوال يطلبه بعنوانه ويرسل الرد (fallback=tt مثل igfetch)
   if (!d) { const e = new UserError('تيك توك: ' + ((json && json.msg) || 'ما قدرت أجيب الفيديو')); e.fallback = 'tt'; e.fetch = 'https://www.tikwm.com/api/?hd=1&url=' + encodeURIComponent(link); throw e; }
@@ -1271,7 +1272,7 @@ function makeZips(raws, account, origin) {
 // ---------- التوجيه ----------
 async function expand(link) {
   // الروابط المختصرة (snapchat.com/t/… و vm.tiktok.com) نفتحها عشان نعرف الرابط الحقيقي
-  if (!/snapchat\.com\/t\/|vm\.tiktok\.com|vt\.tiktok\.com|instagram\.com\/share\//.test(link)) return link;
+  if (!/snapchat\.com\/t\/|vm\.tiktok\.com|vt\.tiktok\.com|tiktok\.com\/t\/|instagram\.com\/share\//.test(link)) return link;
   try { const r = await fetch(link, { redirect: 'follow', headers: { 'User-Agent': UA_IPHONE }, signal: AbortSignal.timeout(10000) }); return r.url || link; }
   catch (e) { return link; }
 }
