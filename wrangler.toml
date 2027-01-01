@@ -9,3 +9,4 @@ workers_dev = true
 
 [observability]
 enabled = true
+# نشر تلقائي من GitHub (Workers Builds)
