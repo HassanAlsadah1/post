@@ -1694,6 +1694,7 @@ module.exports.resolve = resolve;
 module.exports._h = { grabImage, tagVideoBuffer, UA_IPHONE, sleep, tagBuffer, liveId };
 module.exports._streamTaggedVideo = streamTaggedVideo;
 
+module.exports._pm = typeof patchMoov === 'function' ? patchMoov : null;
 return module.exports;
 })(__req, { exports: {} }, {});
 
@@ -1757,7 +1758,7 @@ async function __vTag(u, ctx) {
   const H = __media._h;
   const r = await fetch(src, { headers: { 'User-Agent': H.UA_IPHONE, 'Accept': '*/*' }, redirect: 'follow' });
   if (!r.ok || !r.body) return Response.redirect(src, 302);
-  const reader = r.body.getReader(); let buf = new Uint8Array(0), done = false, moov = false;
+  const reader = r.body.getReader(); let buf = new Uint8Array(0), done = false, moov = false, mAt = 0, mLen = 0;
   const pull = async () => { const { value, done: d } = await reader.read(); if (d) { done = true; return; } buf = buf.length ? __cat(buf, value) : value; };
   const need = async n => { while (buf.length < n && !done) await pull(); return buf.length >= n; };
   let head = new Uint8Array(0);
@@ -1768,12 +1769,13 @@ async function __vTag(u, ctx) {
     if (size === 1) { if (!(await need(16))) break; size = Number(new DataView(buf.buffer, buf.byteOffset, buf.byteLength).getBigUint64(8)); }
     if (type === 'mdat' || size < 8 || !/^[\x20-\x7e\xa9]{4}$/.test(type)) break;
     if (!(await need(size))) break;
-    if (type === 'moov') moov = true;
+    if (type === 'moov') { moov = true; mAt = head.length; mLen = size; }
     head = __cat(head, buf.subarray(0, size)); buf = buf.subarray(size);
   }
   if (!moov) { try { await reader.cancel(); } catch (e) {} return null; } // moov بعد الفيديو: نرجع للطريقة الكاملة
   let tagged = head;
-  try { const t = H.tagVideoBuffer(Buffer.from(head.buffer, head.byteOffset, head.byteLength), '@' + acc); if (t && t.length >= head.length) tagged = new Uint8Array(t.buffer, t.byteOffset, t.byteLength); } catch (e) {}
+  // نفس اللي تسويه الطريقة الكاملة: patchMoov على moov بس (الصناديق قبل mdat، فالإزاحات تنصلح)
+  try { const pm = __media._pm(Buffer.from(head.subarray(mAt, mAt + mLen)), '@' + acc, true); if (pm && pm.length) tagged = __cat(__cat(head.subarray(0, mAt), new Uint8Array(pm.buffer, pm.byteOffset, pm.byteLength)), head.subarray(mAt + mLen)); } catch (e) {}
   const hd = new Headers({ 'Content-Type': 'video/mp4', 'Content-Disposition': 'inline; filename="@' + acc.replace(/[^\w.@-]/g, '') + '.mp4"', 'Cache-Control': 'public, max-age=86400' });
   const len = +r.headers.get('content-length'); if (len && !r.headers.get('content-encoding')) hd.set('Content-Length', String(len + tagged.length - head.length));
   const ts = new TransformStream(); const w = ts.writable.getWriter();
