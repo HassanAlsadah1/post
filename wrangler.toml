@@ -1,0 +1,11 @@
+# Cloudflare Worker: القائمة والمعلومات والروابط والوسم (الشغل الخفيف)
+# الملف cf/worker.js مولّد من api/media.js
+name = "dl"
+main = "cf/worker.js"
+compatibility_date = "2026-12-01"
+compatibility_flags = ["nodejs_compat"]
+keep_vars = true
+workers_dev = true
+
+[observability]
+enabled = true
