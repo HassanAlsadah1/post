@@ -1736,6 +1736,14 @@ const __worker = {
       if (!__heavy()) return new Response(JSON.stringify({ ok: false, error: 'سيرفر ZIP/الدمج ما انضبط' }), { status: 200, headers: { 'Content-Type': 'application/json; charset=utf-8' } });
       return Response.redirect(__heavy() + u.pathname + u.search, 302);
     }
+    // تيك توك وسناب: tikwm يرفض عناوين Cloudflare المشتركة، وصفحة سناب ثقيلة على حد المعالج (10ms)
+    // فنمرّر الطلب لـ Render (رد JSON صغير أو تحويل 302)، والروابط اللي فيه تبقى على هالـ Worker
+    const tu = u.searchParams.get('url') || '';
+    if (u.pathname === '/api/media' && __heavy() && /^https?:\/\/([^/]+\.)?(tiktok\.com|snapchat\.com)(\/|$)/i.test(tu)) {
+      const h = new Headers(request.headers); h.set('x-orig-host', u.host);
+      const r = await fetch(__heavy() + u.pathname + u.search, { method: request.method, headers: h, body: (request.method === 'GET' || request.method === 'HEAD') ? undefined : request.body, redirect: 'manual' });
+      return new Response(r.body, { status: r.status, headers: r.headers });
+    }
     return runNode(__media, request, ctx);
   }
 };
