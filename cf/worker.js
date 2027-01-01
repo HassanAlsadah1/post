@@ -1746,6 +1746,40 @@ async function __ttPut(request, u) {
   await caches.default.put(__ttKey(key), new Response(txt, { headers: { 'Content-Type': 'application/json', 'Cache-Control': 'max-age=600' } }));
   return J({ ok: true });
 }
+// /v/ (فيديو موسوم) بأقل معالج: نقرأ بس الصناديق قبل mdat ونكتب الوسم في moov،
+// وباقي الملف (الفيديو نفسه) يمر من Cloudflare مباشرة بدون ما يلمسه الكود (pipeTo)
+const __cat = (a, b) => { const o = new Uint8Array(a.length + b.length); o.set(a, 0); o.set(b, a.length); return o; };
+async function __vTag(u, ctx) {
+  const segs = decodeURIComponent(u.pathname.slice(3)).replace(/\.mp4$/, '').split('/').filter(Boolean);
+  const acc = (segs.shift() || '').replace(/^@/, '');
+  const src = Buffer.from(segs.join(''), 'base64url').toString('utf8');
+  if (!/^https?:\/\//.test(src) || !acc) return null;
+  const H = __media._h;
+  const r = await fetch(src, { headers: { 'User-Agent': H.UA_IPHONE, 'Accept': '*/*' }, redirect: 'follow' });
+  if (!r.ok || !r.body) return Response.redirect(src, 302);
+  const reader = r.body.getReader(); let buf = new Uint8Array(0), done = false, moov = false;
+  const pull = async () => { const { value, done: d } = await reader.read(); if (d) { done = true; return; } buf = buf.length ? __cat(buf, value) : value; };
+  const need = async n => { while (buf.length < n && !done) await pull(); return buf.length >= n; };
+  let head = new Uint8Array(0);
+  while (true) {
+    if (!(await need(8)) || head.length > 64 * 1048576) break;
+    const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+    let size = dv.getUint32(0); const type = String.fromCharCode(buf[4], buf[5], buf[6], buf[7]);
+    if (size === 1) { if (!(await need(16))) break; size = Number(new DataView(buf.buffer, buf.byteOffset, buf.byteLength).getBigUint64(8)); }
+    if (type === 'mdat' || size < 8 || !/^[\x20-\x7e\xa9]{4}$/.test(type)) break;
+    if (!(await need(size))) break;
+    if (type === 'moov') moov = true;
+    head = __cat(head, buf.subarray(0, size)); buf = buf.subarray(size);
+  }
+  if (!moov) { try { await reader.cancel(); } catch (e) {} return null; } // moov بعد الفيديو: نرجع للطريقة الكاملة
+  let tagged = head;
+  try { const t = H.tagVideoBuffer(Buffer.from(head.buffer, head.byteOffset, head.byteLength), '@' + acc); if (t && t.length >= head.length) tagged = new Uint8Array(t.buffer, t.byteOffset, t.byteLength); } catch (e) {}
+  const hd = new Headers({ 'Content-Type': 'video/mp4', 'Content-Disposition': 'inline; filename="@' + acc.replace(/[^\w.@-]/g, '') + '.mp4"', 'Cache-Control': 'public, max-age=86400' });
+  const len = +r.headers.get('content-length'); if (len && !r.headers.get('content-encoding')) hd.set('Content-Length', String(len + tagged.length - head.length));
+  const ts = new TransformStream(); const w = ts.writable.getWriter();
+  ctx.waitUntil((async () => { await w.write(tagged); if (buf.length) await w.write(buf); w.releaseLock(); reader.releaseLock(); await r.body.pipeTo(ts.writable); })().catch(() => {}));
+  return new Response(ts.readable, { status: 200, headers: hd });
+}
 const __heavy = () => (process.env.HEAVY_ORIGIN || '').replace(/\/$/, '');
 const __worker = {
   async fetch(request, env, ctx) {
@@ -1758,6 +1792,7 @@ const __worker = {
     // تيك توك وسناب: tikwm يرفض عناوين Cloudflare المشتركة، وصفحة سناب ثقيلة على حد المعالج (10ms)
     // فنمرّر الطلب لـ Render (رد JSON صغير أو تحويل 302)، والروابط اللي فيه تبقى على هالـ Worker
     if (u.searchParams.get('ttput') === '1' && request.method === 'POST') return __ttPut(request, u);
+    if (u.pathname.startsWith('/v/')) { try { const rv = await __vTag(u, ctx); if (rv) return rv; } catch (e) {} }
     const tu = u.searchParams.get('url') || '';
     // إيقاظ Render مبكرًا: أول طلب من الاختصار (قائمة/معلومات) يصحّيه وأنت تختار، عشان الـ ZIP والدمج ما ينتظرون دقيقة
     if (__heavy() && (u.searchParams.get('menu') === '1' || u.searchParams.get('info') === '1' || u.searchParams.get('igfetch') === '1')) ctx.waitUntil(fetch(__heavy() + '/api/media?ping=1').catch(() => {}));
