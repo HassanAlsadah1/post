@@ -1739,6 +1739,8 @@ const __worker = {
     // تيك توك وسناب: tikwm يرفض عناوين Cloudflare المشتركة، وصفحة سناب ثقيلة على حد المعالج (10ms)
     // فنمرّر الطلب لـ Render (رد JSON صغير أو تحويل 302)، والروابط اللي فيه تبقى على هالـ Worker
     const tu = u.searchParams.get('url') || '';
+    // إيقاظ Render مبكرًا: أول طلب من الاختصار (قائمة/معلومات) يصحّيه وأنت تختار، عشان الـ ZIP والدمج ما ينتظرون دقيقة
+    if (__heavy() && (u.searchParams.get('menu') === '1' || u.searchParams.get('info') === '1' || u.searchParams.get('igfetch') === '1')) ctx.waitUntil(fetch(__heavy() + '/api/media?ping=1').catch(() => {}));
     if (u.pathname === '/api/media' && __heavy() && /^https?:\/\/([^/]+\.)?(tiktok\.com|snapchat\.com)(\/|$)/i.test(tu)) {
       const h = new Headers(request.headers); h.set('x-orig-host', u.host);
       const r = await fetch(__heavy() + u.pathname + u.search, { method: request.method, headers: h, body: (request.method === 'GET' || request.method === 'HEAD') ? undefined : request.body, redirect: 'manual' });
